@@ -89,33 +89,47 @@ static void host_call(X86Context& c, Host fn) {
 X86Func* const* x86_icall_table = nullptr;
 uint32_t x86_icall_lo = 0, x86_icall_count = 0;
 
-static X86Func* find_guest(uint32_t pc) {
-    static const size_t count = [] {
-        size_t n = 0;
-        while (X86FuncMappings[n].host)
-            ++n;
-        return n;
-    }();
-    size_t lo = 0, hi = count;
-    while (lo < hi) {
-        size_t mid = (lo + hi) / 2;
-        const auto& m = X86FuncMappings[mid];
-        if (m.guest == pc)
-            return m.host;
-        if (m.guest < pc)
-            lo = mid + 1;
-        else
-            hi = mid;
+// x86_icall_fast indexes by byte, since x86 entry points can be unaligned.
+// Publish the table once, before the first guest instruction can start workers.
+// Keep tracing on the slow path so manual hooks retain dispatch priority.
+static X86Func** make_dispatch() {
+    const uint32_t count = X86CodeEnd - X86CodeBase;
+    auto table = static_cast<X86Func**>(calloc(count, sizeof(X86Func*)));
+    if (!table)
+        return nullptr;
+    for (auto m = X86FuncMappings; m->host; ++m) {
+        uint32_t i = m->guest - X86CodeBase;
+        if (i < count)
+            table[i] = m->host;
     }
+    if (!getenv("RECOMP_TRACE_FRAMETIMER") && !getenv("RECOMP_FRAMETIMER_STATS")) {
+        x86_icall_table = table;
+        x86_icall_lo = X86CodeBase;
+        x86_icall_count = count;
+    }
+    return table;
+}
+
+static X86Func* find_guest(uint32_t pc) {
+    static X86Func* const* const table = make_dispatch();
+    const uint32_t i = pc - X86CodeBase;
+    if (table && i < X86CodeEnd - X86CodeBase)
+        return table[i];
+    if (table)
+        return nullptr;
+    // Low-memory fallback for hosts without room for the direct table.
+    for (auto m = X86FuncMappings; m->host && m->guest <= pc; ++m)
+        if (m->guest == pc)
+            return m->host;
     return nullptr;
 }
 
 extern "C" void ssx_guest(uint32_t pc) {
+    X86Func* fn = find_guest(pc);
     X86Context c{};
     load(c);
     c.host = &g_loop_budget;
     c.mxcsr = 0x1f80;
-    X86Func* fn = nullptr;
     switch (pc) {
 #define SSX_NATIVE(addr, name)                                                                               \
     case 0x##addr:                                                                                           \
@@ -124,7 +138,7 @@ extern "C" void ssx_guest(uint32_t pc) {
 #include "native.inc"
 #undef SSX_NATIVE
     default:
-        fn = find_guest(pc);
+        break;
     }
     if (!fn)
         x86_trap(c, pc, "missing callback");
