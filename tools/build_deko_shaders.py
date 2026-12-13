@@ -140,6 +140,9 @@ def profiles(path):
             depth = label == "[FW]"
             source = convert("xbox.frag", ("W_DEPTH",) if depth else (), words)
             yield 2 if depth else 1, int(tag, 16), words, source, ()
+            # Same combiner key, separate shader for draws that cannot discard.
+            if not depth and words[38] == 0:
+                yield 3, int(tag, 16), words, convert("xbox.frag", ("EARLY_DEPTH",), words), ()
 
 
 def main():

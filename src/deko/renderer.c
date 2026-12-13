@@ -106,7 +106,7 @@ struct VkrContext {
     bool scissor_valid, pipeline_valid;
     uint8_t color_depth[COLOR_DEPTH_BYTES], stencil[STENCIL_BYTES];
     uint32_t last_alpha;
-    int last_w;
+    int last_w, last_clip2d;
     bool white_ready;
     bool stats, trace_pacing;
     uint64_t last_present;
@@ -755,7 +755,7 @@ static const DkShader *lookup(VkrContext *c, unsigned kind, unsigned hash, const
                 return NULL;
         c->seen[c->num_seen++] = hash;
         static char line[136 * 8 * 9 + 32];
-        int n = sprintf(line, "[%s] %08x", kind == 0 ? "VS" : kind == 1 ? "FS" : "FW", hash);
+        int n = sprintf(line, "[%s] %08x", kind == 0 ? "VS" : kind == 2 ? "FW" : "FS", hash);
         for (unsigned i = 0; i < words; i++)
             n += sprintf(line + n, " %08x", key[i]);
         fprintf(stderr, "%s\n", line);
@@ -769,7 +769,10 @@ static const DkShader *fragment(VkrContext *c, const VkrDrawState *s)
     vkr_spec_words(1, s, key);
     for (unsigned i = 0; i < VKR_SPEC_WORDS; i++)
         hash = hash * 16777619u ^ key[i];
-    const DkShader *shader = lookup(c, s->w_buffer ? 2 : 1, hash, key, VKR_SPEC_WORDS);
+    // Early tests write depth even for discarded fragments. Keep clip,
+    // alpha test and explicit fragment depth on the standard variants.
+    unsigned kind = s->w_buffer ? 2 : s->clip2d || s->alpha_func ? 1 : 3;
+    const DkShader *shader = lookup(c, kind, hash, key, VKR_SPEC_WORDS);
     if (shader)
         return shader;
     c->fallback_fs++;
@@ -901,13 +904,15 @@ static int draw(VkrContext *c, const void *vertices, unsigned bytes, unsigned st
     visible(c);
     if (stride && !c->program)
         c->fallback_vs++;
-    /* The specialization key depends only on u, alpha_func and W depth.
+    /* Shader selection also depends on the draw-specific discard paths.
      * With the same combiner block we can reuse the previous lookup. */
     const DkShader *fs = c->bound_fs;
-    if (new_rc || c->last_alpha != s->alpha_func || c->last_w != s->w_buffer) {
+    if (new_rc || c->last_alpha != s->alpha_func || c->last_w != s->w_buffer ||
+        c->last_clip2d != s->clip2d) {
         fs = fragment(c, s);
         c->last_alpha = s->alpha_func;
         c->last_w = s->w_buffer;
+        c->last_clip2d = s->clip2d;
     } else if (fs == &c->fw || fs == &c->fs)
         c->fallback_fs++;
     shaders(c, stride ? (c->program ? c->program : &c->vsh) : &c->vs, fs);

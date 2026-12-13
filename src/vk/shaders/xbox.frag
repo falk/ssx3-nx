@@ -276,6 +276,11 @@ void rc_stage(uint s, uint flags)
     R[0] = vec4(0.0);
 }
 
+#ifdef EARLY_DEPTH
+// Only specialized non-W draws with no alpha test or 2D clip.
+layout(early_fragment_tests) in;
+#endif
+
 void main()
 {
     /* Every sample, unless the alpha test below narrows it: a shader that
@@ -284,12 +289,14 @@ void main()
 #ifndef DEKO3D
     gl_SampleMask[0] = -1;
 #endif
+#ifndef EARLY_DEPTH
     /* Widescreen shows more than the Xbox's 4:3 screen: 2D the game parks
      * just off its edge (the B icon of the MCOMM Transport screen, panels
      * waiting to slide in) stays hidden, as on a TV. In guest coordinates,
      * so HUD elements moved to the wide frame's edges are kept. */
     if ((pc.point_sprite & 2u) != 0u && (v_gx < 0.0 || v_gx > 1.0))
         discard;
+#endif
     uint n = min(control() & 255u, 8u), flags = control() >> 8;
     vec4 col;
 
@@ -350,6 +357,7 @@ void main()
         col = clamp(col, 0.0, 1.0);
     }
 
+#ifndef EARLY_DEPTH
     if (alpha_func() != 0u) {
         float a = floor(col.a * 255.0 + 0.5), r = float(pc.alpha_ref);
         bool pass;
@@ -386,6 +394,7 @@ void main()
         if (!pass)
             discard;
     }
+#endif
     out_color = col;
 #ifdef TAGS
     out_src1 = col;
