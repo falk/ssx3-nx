@@ -127,7 +127,7 @@ if(SSX3NX_XBE)
     set(XBE_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../Dependencies/XboxXBE-Recomp" CACHE PATH "SDK checkout")
     file(GLOB XBE_OBJECTS "${XBE_DIR}/clang/*.o")
     list(LENGTH XBE_OBJECTS XBE_COUNT)
-    if(NOT XBE_COUNT EQUAL 78)
+    if(NOT XBE_COUNT EQUAL 78 AND NOT (XBE_COUNT EQUAL 1 AND EXISTS "${XBE_DIR}/clang/guest.o"))
         message(FATAL_ERROR "Run bash build_switch.sh to compile the SDK guest")
     endif()
     set(RECOMP_GEN_SOURCES src/recomp/gen/recomp_dispatch.c

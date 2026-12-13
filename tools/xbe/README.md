@@ -28,6 +28,83 @@ by default. The native SDK build uses separate `build/migrate` and
 `build/sdk-switch` directories. Delete the generated `build/migrate/key`
 to force guest regeneration.
 
+## ThinLTO and sample PGO
+
+These options apply to the Clang-generated guest on native Linux Switch
+builds. The platform and bridge still use devkitA64. Use matching versions
+of Clang, ld.lld, llvm-symbolizer and llvm-profdata (tested with LLVM 22).
+Both options default to off. Save each NRO and ELF before the next build
+because the output paths are shared.
+
+```sh
+# ThinLTO only, with a relocatable link before devkitA64 links the platform
+XBE_THINLTO=1 bash build_switch.sh
+
+# Training build with source locations
+XBE_SAMPLE_PROFILE=collect bash build_switch.sh
+mkdir -p build/bench
+cp build/sdk-switch/ssx3_recomp.elf build/bench/train.elf
+cp dist/switch/ssx3nx/SSX3NX.nro build/bench/train.nro
+```
+
+Open the netloader before each training race as in the
+[profiling guide](../../docs/profiling.md). Set SWITCH to the console's IP.
+Run this command once per event, changing event to 1 for Metro-City,
+0 for Snow Jam and 2 for Happiness.
+
+```sh
+event=1
+nxlink -a "$SWITCH" -s -p ssx3nx60/SSX3NX-dev.nro build/bench/train.nro --args \
+    RECOMP_AUTONAV=race,event="$event" RECOMP_SKIP_INTRO=1 SSX3NX_BENCH_SECONDS=65 \
+    SSX3NX_GUEST_PROF=1 SSX3NX_SAMPLE_PCS=1 SSX3NX_GUEST_PROF_HZ=1000 \
+    >"build/bench/train$event.txt" 2>&1
+```
+
+The sampler pauses the game thread briefly during races and sends batches of
+48 module-relative program counters. No symbol file is needed on the console.
+Use the exact ELF that produced the training NRO. A different ELF can map a
+sample to the wrong function without an error. Recollect after changing
+the translation, compiler or source layout. Keep the ELF, logs and profile local.
+
+```sh
+python3 tools/xbe/sample.py build/bench/train.elf \
+    build/bench/train1.txt build/bench/train0.txt build/bench/train2.txt \
+    -o build/bench/races.prof
+XBE_SAMPLE_PROFILE=build/bench/races.prof bash build_switch.sh
+# Save the PGO-only outputs before building the combined variant.
+XBE_SAMPLE_PROFILE=build/bench/races.prof XBE_THINLTO=1 bash build_switch.sh
+```
+
+The converter counts samples at generated source locations, attributing
+inlined helpers to their outer guest call sites. It excludes platform
+code and unresolved locations. It does not collect indirect-call targets.
+For timing, disable sampling and use the same Metro-City benchmark for
+every variant. Compare draw counts as well as frame times.
+
+### Switch Lite comparison
+
+On 2026-12-13 the training set contained 124,560 game-thread samples from
+three 65-second runs. The converter resolved 68,523 samples in 1,675 guest
+functions. The table uses separate 90-second Metro-City runs at handheld
+720p and 1020/384/1331 MHz with sampling off. CPU p90 is the 90th percentile
+of the logged update plus render window averages. Busy frames have at
+least 900 incoming draws. FPS uses CPU present intervals.
+
+| Build | NRO MiB | Draws/frame | FPS | CPU p90 ms | ≥25 ms | Busy frames | Busy FPS |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Default | 57.78 | 489.7 | 59.989 | 15.3 | 1 | 547 | 59.891 |
+| ThinLTO | 54.68 | 680.4 | 60.000 | 15.7 | 2 | 1173 | 59.932 |
+| PGO | 58.37 | 796.2 | 59.959 | 15.8 | 3 | 2111 | 59.882 |
+| Both | 55.30 | 796.8 | 59.775 | 16.7 | 5 | 2218 | 59.546 |
+| PGO repeat | 58.37 | 726.5 | 59.976 | 15.0 | 0 | 1518 | 59.909 |
+| Default rebuild | 57.78 | 455.9 | 59.951 | 15.2 | 3 | 311 | 59.087 |
+
+Routes varied between launches. The PGO-only and combined runs had
+similar average draw counts, but different geometry and draw distributions
+can still change the result. ThinLTO gave the smallest executable.
+These runs did not establish a consistent FPS improvement or meet the
+14 ms CPU p90 target. Both options remain opt-in.
+
 ## Render calls
 
 For the pinned PAL build, `prepare.py` specializes direct calls with return

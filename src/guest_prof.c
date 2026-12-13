@@ -470,9 +470,18 @@ static void *sampler(void *unused)
     (void)unused;
     if ((e = getenv("SSX3NX_GUEST_PROF_HZ")) && atoi(e) >= 50 && atoi(e) <= 4000) hz = atoi(e);
     if ((e = getenv("SSX3NX_GUEST_PROF_SEC")) && atoi(e) >= 2 && atoi(e) <= 120) sec = atoi(e);
-    if (!load_syms())
+    /* Sample the game thread only. Resolve module-relative addresses on
+     * the host with the matching unstripped training ELF. */
+    const char *pcs = getenv("SSX3NX_SAMPLE_PCS");
+    int raw = pcs && *pcs && *pcs != '0';
+    char line[48 * 9 + 1];
+    unsigned used = 0;
+    if (!raw && !load_syms())
         return NULL;
-    fprintf(stderr, "[GPROF] sampling the game thread at %d Hz in races, a report every %d s\n", hz, sec);
+    if (raw)
+        fprintf(stderr, "[GPROF] collecting game thread PCs at %d Hz\n", hz);
+    else
+        fprintf(stderr, "[GPROF] sampling the game thread at %d Hz in races, a report every %d s\n", hz, sec);
     fflush(stderr);
     for (;;) {
         ThreadContext ctx;
@@ -496,6 +505,17 @@ static void *sampler(void *unused)
         }
         rc = svcGetThreadContext3(&ctx, s_game);
         svcSetThreadActivity(s_game, ThreadActivity_Runnable);
+        if (raw) {
+            if (R_SUCCEEDED(rc) && ctx.pc.x - base <= UINT32_MAX) {
+                used += snprintf(line + used, sizeof line - used, " %08x", (unsigned)(ctx.pc.x - base));
+                if (used == sizeof line - 1) {
+                    fprintf(stderr, "[PCS]%s\n", line);
+                    used = 0;
+                }
+            }
+            svcSleepThread(1000000000ull / (uint64_t)hz);
+            continue;
+        }
         if (R_SUCCEEDED(rc)) {
 #ifdef XBOX_GUEST_REGS
             take(ctx.pc.x - base, (uint32_t)ctx.cpu_gprs[25].x, ph);
