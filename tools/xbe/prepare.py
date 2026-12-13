@@ -23,6 +23,11 @@ for f in [gen/'x86_recomp_shared.h', *gen.glob('*.cpp')]:
     text = f.read_text().replace('sub_', 'xbe_sub_')
     if f.suffix == '.cpp':
         text = '#include "memory.h"\n' + text
+        # Only rewrite loads followed by a stack pop. Leave stores and
+        # other memory operands on the general mapping path.
+        for sp in ("x86_esp", "ctx.esp"):
+            text = text.replace(f"= X86_MEM32({sp}); {sp} += 4;",
+                                f"= ssx_stack_load(base, {sp}); {sp} += 4;")
         # Mark backward branches within each function. The platform holds
         # the guest CPU lock until a kernel wait or a loop yield.
         def loops(match):

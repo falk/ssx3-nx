@@ -98,3 +98,24 @@ extern "C" void recomp_loop_yield();
 static inline void ssx_loop(X86Context& c) {
     if (--*static_cast<int*>(c.host) < 0) recomp_loop_yield();
 }
+
+// The platform allocates guest stacks in the first 64 MiB. Keep the
+// checked mapping for any stack switch, including the last partial word.
+static inline uint32_t ssx_stack_load(uint8_t* ram, uint32_t sp) {
+    if (__builtin_expect(sp <= 0x03fffffc, 1))
+        return reinterpret_cast<volatile SsxWord<uint32_t>*>(ram + sp)->value;
+    return X86_MEM32(sp);
+}
+
+static inline void ssx_push(uint8_t* ram, uint32_t& sp, uint32_t value) {
+    sp -= 4;
+    if (__builtin_expect(sp <= 0x03fffffc, 1))
+        reinterpret_cast<volatile SsxWord<uint32_t>*>(ram + sp)->value = value;
+    else
+        X86_MEM32(sp) = value;
+}
+
+#undef X86_PUSHL
+#undef X86_PUSH32
+#define X86_PUSHL(v) ssx_push(base, x86_esp, (v))
+#define X86_PUSH32(v) ssx_push(base, ctx.esp, (v))
