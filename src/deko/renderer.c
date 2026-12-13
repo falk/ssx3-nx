@@ -87,7 +87,7 @@ static void flush_batch(VkrContext *c);
 
 struct VkrContext {
     DrawBatch batch;
-    unsigned merged;
+    unsigned merged, merged_frame;
     bool batching, batch_raw;
     DkDevice dev;
     DkQueue queue;
@@ -125,7 +125,7 @@ struct VkrContext {
     bool white_ready;
     bool stats, trace_pacing;
     uint64_t last_present;
-    unsigned intervals[60], interval_count;
+    unsigned intervals[60], incoming[60], interval_count;
     unsigned stat_frames, fallback_vs, fallback_fs, batches;
     uint64_t fence_ticks, acquire_ticks, submit_ticks, last_stats;
     uint64_t gpu_ns, gpu_max_ns;
@@ -1061,7 +1061,7 @@ static int draw_rows(VkrContext *c, const void *v, unsigned nv, unsigned stride,
         b->bytes = b->vertices = 0;
         b->stride = stride;
     } else {
-        c->merged++;
+        c->merged_frame++;
         if (s->topology == VKR_TOPO_STRIP) {
             b->restart = true;
             b->indices[b->count++] = UINT16_MAX;
@@ -1245,13 +1245,17 @@ static void trace_present(VkrContext *c, uint64_t now)
     if (!last)
         return;
     uint64_t freq = armGetSystemTickFreq();
+    c->incoming[c->interval_count] = c->draws + c->merged_frame;
     c->intervals[c->interval_count++] = ((now - last) * 1000000 + freq / 2) / freq;
     if (c->interval_count == 60) {
-        char line[60 * 12 + 1];
+        char line[60 * 12 + 1], draws[60 * 12 + 1];
         int n = 0;
         for (unsigned i = 0; i < c->interval_count; ++i)
             n += snprintf(line + n, sizeof line - n, " %u", c->intervals[i]);
-        fprintf(stderr, "[PACE] present us%s\n", line);
+        n = 0;
+        for (unsigned i = 0; i < c->interval_count; ++i)
+            n += snprintf(draws + n, sizeof draws - n, " %u", c->incoming[i]);
+        fprintf(stderr, "[DRAWS]%s [PACE] present us%s\n", draws, line);
         c->interval_count = 0;
     }
 }
@@ -1282,6 +1286,7 @@ int vkr_flip_submit(VkrContext *c)
         c->submit_ticks += now - start;
         c->stat_frames++;
         c->batches += c->draws;
+        c->merged += c->merged_frame;
         if (now - c->last_stats >= armGetSystemTickFreq()) {
             double ms = 1000.0 / (armGetSystemTickFreq() * c->stat_frames);
             fprintf(stderr,
@@ -1321,7 +1326,7 @@ int vkr_flip_submit(VkrContext *c)
         c->serial++;
         c->purge = false;
     }
-    c->draws = 0;
+    c->draws = c->merged_frame = 0;
     c->next_kick = c->kick_draws;
     return 0;
 }

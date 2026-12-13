@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 
-def intervals(lines, race=False):
+def intervals(lines, race=False, min_draws=0):
     ready = not race
     crossing = False
     for number, line in enumerate(lines, 1):
@@ -14,7 +14,7 @@ def intervals(lines, race=False):
                 # The first block emitted after the marker can include menu frames.
                 ready = crossing = True
             continue
-        _, marker, data = line.partition("[PACE] present us")
+        prefix, marker, data = line.partition("[PACE] present us")
         if not marker:
             continue
         fields = data.split()
@@ -23,7 +23,13 @@ def intervals(lines, race=False):
         if crossing:
             crossing = False
             continue
-        yield from map(int, fields)
+        if min_draws:
+            counts = prefix.rpartition("[DRAWS]")[2].split() if "[DRAWS]" in prefix else []
+            if len(counts) != 60 or not all(v.isdecimal() for v in counts):
+                raise ValueError(f"line {number} requires 60 incoming draw counts")
+            yield from (int(us) for us, n in zip(fields, counts) if int(n) >= min_draws)
+        else:
+            yield from map(int, fields)
     if not ready:
         raise ValueError("missing autonav briefing marker")
 
@@ -90,17 +96,21 @@ def main():
     parser.add_argument("--race", action="store_true", help="start after the block spanning the briefing")
     parser.add_argument("--skip", type=int, default=0, help="skip this many intervals")
     parser.add_argument("--frames", type=int, help="require exactly this many intervals after skipping")
+    parser.add_argument("--min-draws", type=int, default=0,
+                        help="select intervals by incoming draws in the frame ending each interval")
     parser.add_argument("--headroom", action="store_true",
                         help="include CPU and GPU window summaries for the entire selected race or log")
     args = parser.parse_args()
-    if args.headroom and (args.skip or args.frames is not None):
-        parser.error("window statistics cannot be sliced by frame number")
+    if args.min_draws < 0:
+        parser.error("--min-draws must be nonnegative")
+    if args.headroom and (args.skip or args.frames is not None or args.min_draws):
+        parser.error("window statistics cannot be filtered by frame number or draw count")
     if args.skip < 0 or (args.frames is not None and args.frames <= 0):
         parser.error("--skip must be nonnegative and --frames must be positive")
     for path in args.logs:
         try:
             with path.open(encoding="utf-8", errors="replace") as log:
-                samples = list(intervals(log, args.race))[args.skip:]
+                samples = list(intervals(log, args.race, args.min_draws))[args.skip:]
             if args.frames is not None and len(samples) < args.frames:
                 raise ValueError(f"only {len(samples)} intervals available, need {args.frames}")
             print(path, report(samples[:args.frames]))

@@ -31,6 +31,15 @@ class FramePacingTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "briefing"):
             list(intervals(lines[:1], race=True))
 
+    def test_draw_filter(self):
+        paired = "[DRAWS] " + "899 900 901 " * 20 + block([15000, 17500, 18000] * 20)
+        lines = ["briefing: a:200", paired, paired]
+        self.assertEqual(list(intervals(lines, True, 900)), [17500, 18000] * 20)
+        self.assertEqual(list(intervals(lines, True)), [15000, 17500, 18000] * 20)
+        for prefix in ("", "[DRAWS] 100 ", "[DRAWS] " + "1 " * 59 + "bad "):
+            with self.assertRaisesRegex(ValueError, "draw counts"):
+                list(intervals([prefix + block([15000] * 60)], min_draws=1))
+
     def test_headroom(self):
         lines = ["per frame U 20 R 30", "briefing: a:200",
                  "GPU span avg 5.5 max 13.0 ms", "GPU span avg 6.5 max 9.0 ms"]

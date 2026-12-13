@@ -5,7 +5,7 @@ enum { UP = 64 << 20 };
 struct VkrContext {
     DrawBatch batch;
     bool batching, batch_raw;
-    unsigned merged, cmd, raw_draws, raw_bytes, raw_max, raw_fail, used;
+    unsigned merged_frame, cmd, raw_draws, raw_bytes, raw_max, raw_fail, used;
     uint8_t cpu[4096];
 };
 static unsigned submissions, last_count, last_slots;
