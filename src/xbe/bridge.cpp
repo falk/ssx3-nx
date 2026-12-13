@@ -1,6 +1,6 @@
 // Adapt the SDK's explicit CPU state to the SSX platform's per-thread state.
 #include "cpu/x86_ops.h"
-#include "leaf.h"
+#include "material.h"
 #include <cstdio>
 #include <cstdlib>
 #include <time.h>
@@ -79,14 +79,18 @@ static void host_call(X86Context& c, Host fn) {
 
 // A strong definition wins over the SDK's weak function alias at every call.
 // The C implementation can still call its original through the _gen adapter.
+static bool native_material;
 #define SSX_NATIVE(addr, name)                                                                               \
     extern "C" void name();                                                                                  \
     X86_EXTERN_FUNC(__imp__xbe_sub_##addr);                                                                  \
     X86_FUNC(xbe_sub_##addr) {                                                                               \
         /* Validate every chain, but keep the caller's live SDK context. */                                  \
         if constexpr (0x##addr == 0x1ee440) {                                                                \
-            if (ssx_draw_entry(ctx.ecx, ssx_stack_load(base, ctx.esp + 4)))                                  \
+            if (ssx_draw_entry(ctx.ecx, ssx_stack_load(base, ctx.esp + 4))) {                                \
+                if (native_material && native_leaves)                                                        \
+                    return ssx_draw_chain(ctx, base);                                                        \
                 return __imp__xbe_sub_##addr(ctx, base);                                                     \
+            }                                                                                                \
             ctx.esp += 8;                                                                                    \
             return;                                                                                          \
         }                                                                                                    \
@@ -102,6 +106,12 @@ static void host_call(X86Context& c, Host fn) {
 #include "native.inc"
 #undef SSX_NATIVE
 
+X86_EXTERN_FUNC(__imp__xbe_sub_001EB1D0);
+X86_FUNC(xbe_sub_001EB1D0) {
+    if (!native_material || !ssx_material(ctx, base))
+        __imp__xbe_sub_001EB1D0(ctx, base);
+}
+
 X86Func* const* x86_icall_table = nullptr;
 uint32_t x86_icall_lo = 0, x86_icall_count = 0;
 
@@ -111,6 +121,8 @@ uint32_t x86_icall_lo = 0, x86_icall_count = 0;
 static X86Func** make_dispatch() {
     const char* setting = getenv("SSX3NX_NATIVE_RENDER");
     native_leaves = !(setting && *setting == '0') && !getenv("SSX3NX_XBE_NO_LEAVES");
+    const char* material = getenv("SSX3NX_NATIVE_MATERIAL");
+    native_material = !material || *material != '0';
     const uint32_t count = X86CodeEnd - X86CodeBase;
     auto table = static_cast<X86Func**>(calloc(count, sizeof(X86Func*)));
     if (!table)

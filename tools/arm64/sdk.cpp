@@ -185,3 +185,7 @@ extern "C" int sdk_scalars() {
     return ssx_leaf<0x212388>(c) || ssx_direct<0x13b2e0>(c, eax, lhs, edx, esp) ||
            ssx_direct<0x149a80>(c, eax, lhs, edx, esp);
 }
+
+#ifdef TEST_MATERIAL
+#include "material.h"
+#endif

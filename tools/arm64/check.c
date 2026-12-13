@@ -649,6 +649,10 @@ void _start(void)
     check(test_batch(), 10);
 #ifdef TEST_SDK
     r = w = 0;
+#ifdef TEST_MATERIAL
+    extern int sdk_material(void);
+    check(sdk_material(), 12);
+#endif
     check(sdk_scalars(), 8);
     check(r != 3 || w != 3, 9);
 #endif

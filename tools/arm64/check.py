@@ -73,6 +73,28 @@ def local_sources():
     yield extract(fetch, "static void fetch_inputs_plan", "/* Plan the batch (or not)")
 
 
+def material_sources(gen):
+    # Link just the translated material and texture path, with traps for
+    # state changes, resource destruction and ring wraps outside this test.
+    names = {"001EE440", "001EB1D0", "001E0930", "00200FC0", "00201000", "0022FAF0"}
+    bodies = {}
+    for path in gen.glob("x86_recomp.*.cpp"):
+        text = path.read_text()
+        for addr in names:
+            start = f"X86_FUNC(__imp__xbe_sub_{addr})"
+            if start in text:
+                body = extract(text, start, "\n}")
+                bodies[addr] = body.replace("__imp__", "", 1) + "\n}"
+    if bodies.keys() != names:
+        raise SystemExit("Missing SDK reference functions. Run build_switch.sh first.")
+    deps = set(re.findall(r"xbe_sub_([0-9A-F]{8})\(", "\n".join(bodies.values())))
+    for addr in sorted(names):
+        yield f"X86_EXTERN_FUNC(xbe_sub_{addr});"
+    for addr in sorted(deps - names):
+        yield f"X86_FUNC(xbe_sub_{addr}) {{ __builtin_trap(); }}"
+    yield from bodies.values()
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -82,12 +104,16 @@ def main():
         if os.environ.get("SDK"):
             sdk = Path(os.environ["SDK"]).resolve()
             obj = folder / "sdk.o"
+            gen = ROOT / "build/migrate/gen"
+            if (gen / "x86_recomp_shared.h").exists():
+                (folder / "material_ref.h").write_text("\n".join(material_sources(gen)))
+                extra.append("-DTEST_MATERIAL")
             subprocess.run([
                 DK / "devkitA64/bin/aarch64-none-elf-g++", "-std=gnu++20", "-O3",
                 "-fno-strict-aliasing", "-ffp-contract=off", "-D__SWITCH__",
-                "-Isrc", f"-I{sdk}/runtime", "-c", "tools/arm64/sdk.cpp", "-o", obj,
+                "-Isrc", f"-I{folder}", *extra, f"-I{sdk}/runtime", "-c", "tools/arm64/sdk.cpp", "-o", obj,
             ], cwd=ROOT, check=True)
-            extra = ["-DTEST_SDK", obj]
+            extra.extend(["-DTEST_SDK", obj])
         subprocess.run([
             DK / "devkitA64/bin/aarch64-none-elf-gcc", "-O3", "-fno-strict-aliasing",
             "-fwrapv", "-ffp-contract=off", "-fno-math-errno", "-D__SWITCH__",

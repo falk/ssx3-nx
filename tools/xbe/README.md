@@ -19,7 +19,7 @@ folder, all translated code and your game data private.
 The platform still uses SSX3NX's patched xboxrecomp kernel, input, audio,
 NV2A and deko3d renderer. The guest bridge copies register state across native
 calls, maps Xbox addresses and yields the guest CPU at loop heads. Of 20,799
-mapped entries, 84 use existing native overrides and 21 use the previous
+mapped entries, 105 have native overrides or guards and 20 use the previous
 C bodies for guards or translation gaps. Two unresolved references in those
 bodies retain the platform stubs. The SDK checkout needs no changes.
 
@@ -143,6 +143,31 @@ race, so differences between rows cannot isolate the cost of color packing.
 The paired timings show a small reduction in render time. They include
 preemption and can carry queued work between frames. Separate full races
 varied with the route and did not establish a sustained FPS gain.
+
+## Native draw queue and materials
+
+The Switch SDK bridge validates the queue with `ssx_draw_entry` and walks
+the linked entries in `ssx_draw_chain` (001EE440). Each entry still dispatches
+the material and draw callbacks in guest order. The loop rereads the next
+index after drawing and preserves the scheduler check between entries.
+
+For 001EB1D0, `ssx_material` handles matching pipeline state and color.
+It checks all four texture stages and calls the existing binder for each
+change. The translated function handles other materials, unfamiliar getters
+and unsafe inputs. Set `SSX3NX_NATIVE_MATERIAL=0` to switch both loops back
+to the translation while retaining the other native helpers.
+
+After a Switch build, running the SDK ARM64 checks above compares both
+loops with the generated PAL functions. The tests cover 1,024 material
+cases including texture binds and unbinds, fallback conditions, and
+chains of 1–64 entries with instrumented callbacks.
+
+On Metro-City with the same Lite clocks and four-render comparison
+described above, A used the translated loops and B enabled both native
+loops. In 1,012 groups, render time averaged 9.784 ms for A and 9.737 ms
+for B. In the 331 groups averaging at least 11 ms across both paths, the
+means were 11.778 and 11.672 ms. This measures game-thread render time.
+The callbacks still issue the same draws.
 
 ## Earlier ARM64 comparison
 
