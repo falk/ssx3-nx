@@ -275,6 +275,10 @@ static void run_draw(fn func, struct outcome_draw *record, unsigned k, unsigned 
     } else {
         unsigned n = j % 4 + 1, num = (j / 4) % 5;
         ST32(g_esp + 4, a);
+#ifdef TEST_SDK
+        // Only the SDK path handles null layouts without the guest fallback.
+        if (j & 64) ST32(g_esp + 4, 0);
+#endif
         ST32(g_esp + 8, n);
         ST32(g_esp + 12, w);
         ST32(0x24b0d8, 0x24b0e0);
@@ -286,7 +290,7 @@ static void run_draw(fn func, struct outcome_draw *record, unsigned k, unsigned 
         ST32(0x24b0e0 + 0xaf4, num);
         memset(ram + 0x24b0e0 + 0xaf8, 0, 48);
         for (unsigned u = 0; u < 4; ++u) {
-            ST32(0x24b0e0 + 0xaf8 + u * 12, b + 16 * ((u + 2) % 4));
+            ST32(0x24b0e0 + 0xaf8 + u * 12, (j & 128) ? b : b + 16 * ((u + 2) % 4));
             ST32(w + u * 12, b + 16 * u);
             ST32(w + u * 12 + 4, j % 24 + u);
             ST32(w + u * 12 + 8, j % 49 + u * 44);
@@ -303,6 +307,7 @@ static void run_draw(fn func, struct outcome_draw *record, unsigned k, unsigned 
 #ifdef TEST_SDK
     if (func == native_draw[1]) run_sdk(0x232150);
     else if (func == native_draw[2]) run_sdk(0x232fc0);
+    else if (func == native_draw[3]) run_sdk(0x2317b0);
     else if (func == native_draw[4]) run_sdk(0x2320a0);
     else
 #endif

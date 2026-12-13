@@ -7,6 +7,8 @@ X86_EXTERN_FUNC(xbe_sub_00231470);
 extern "C" void sdk_draw_math(unsigned pc, uint32_t* regs, void* mm, void* xmm, double* st) {
     native_leaves = true;
     X86Context c{};
+    int budget = 4;
+    c.host = &budget;
     c.esp = regs[0];
     c.eax = regs[1];
     c.ecx = regs[2];
@@ -24,7 +26,12 @@ extern "C" void sdk_draw_math(unsigned pc, uint32_t* regs, void* mm, void* xmm, 
     case 0x1e4b0: ok = ssx_leaf<0x1e4b0>(c); break;
     case 0x5a5b0: ok = ssx_leaf<0x5a5b0>(c); break;
 
-    case 0x232fc0: ok = ssx_leaf<0x232fc0>(c); break;
+    case 0x2317b0: ok = ssx_leaf<0x2317b0>(c); break;
+    case 0x232fc0:
+        ok = ssx_leaf<0x232fc0>(c);
+        if (!uint32_t(X86_MEM32(regs[0] + 4)) && budget != 4 - int(c.eax))
+            __builtin_trap();
+        break;
     case 0x231470: ok = ssx_leaf<0x231470>(c); break;
 #ifdef TEST_MATERIAL
     case 0x23148d: {
@@ -65,6 +72,26 @@ extern "C" void sdk_draw_math(unsigned pc, uint32_t* regs, void* mm, void* xmm, 
 }
 
 extern "C" int sdk_scalars() {
+    // Compare forward, reverse and aliased uploads with guest REP MOVSD.
+    for (unsigned n = 0; n <= 64; ++n) {
+        for (unsigned mode = 0; mode < 4; ++mode) {
+            X86Context ref{}, got{};
+            ref.ecx = got.ecx = n;
+            ref.df = got.df = mode == 1;
+            ref.esi = 0x500100;
+            ref.edi = mode < 2 ? 0x500300 : 0x500104;
+            got.esi = ref.esi + 0x1000;
+            got.edi = ref.edi + 0x1000 + (mode == 3 ? 0x80000000u : 0);
+            for (unsigned i = 0; i < 1024; ++i)
+                ssx_ptr(0x500000)[i] = ssx_ptr(0x501000)[i] = i * 19 + (i >> 7);
+            ssx_rep<true>(ref, 4);
+            ssx_upload_words(got);
+            if (memcmp(ssx_ptr(0x500000), ssx_ptr(0x501000), 1024) ||
+                got.esi != ref.esi + 0x1000 || got.ecx ||
+                got.edi != ref.edi + 0x1000 + (mode == 3 ? 0x80000000u : 0))
+                return 20;
+        }
+    }
     native_leaves = true;
     X86Context c{};
     c.esp = 0x600000;
@@ -149,8 +176,22 @@ extern "C" int sdk_scalars() {
     if (!ssx_direct<0x149a80>(c, eax, lhs, edx, esp) || eax != dst || edx != 0xdef ||
         esp != 0x8000400d || memcmp(ssx_ptr(dst), ssx_ptr(rhs), 64))
         return 17;
-    int budget = 1;
+    // A later stream can require destruction. Leave every reference and
+    // the scheduler budget intact so the guest can replay the whole call.
+    int budget = 2;
     c.host = &budget;
+    X86_MEM32(0x24b0d8) = 0x420000;
+    X86_MEM32(0x420af4) = 2;
+    X86_MEM32(0x420af8) = 0x430000;
+    X86_MEM32(0x420b04) = 0x430010;
+    X86_MEM32(0x430000) = 0x80001;
+    X86_MEM32(0x430010) = 0x80000;
+    if (ssx_unbind_streams(c) || budget != 2 || uint32_t(X86_MEM32(0x430000)) != 0x80001)
+        return 18;
+    budget = 1;
+    X86_MEM32(0x430010) = 0x80001;
+    if (ssx_unbind_streams(c) || budget != 1 || uint32_t(X86_MEM32(0x420af4)) != 2)
+        return 19;
     uint32_t result = 0, sp = 0x600000;
     X86_MEM32(0x24b0e0) = 0x80004100;
     X86_MEM32(0x24b0e4) = 0x80004110;

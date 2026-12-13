@@ -11,14 +11,63 @@ static inline bool ssx_ram(uint32_t a, unsigned bytes) {
     return (a & 0x7fffffffu) <= 0x04000000u - bytes;
 }
 
+static inline void ssx_upload_words(X86Context& c) {
+    // The guest copies shader words to the constant cache and pushbuffer.
+    // Keep x86 order for aliases, reverse copies and device addresses.
+    const uint32_t src = c.esi & 0x7fffffff, dst = c.edi & 0x7fffffff;
+    const uint32_t bytes = c.ecx * 4;
+    if (!c.ecx || c.df || c.ecx > 1024 || !ssx_ram(c.esi, bytes) || !ssx_ram(c.edi, bytes) ||
+        (src + bytes > dst && dst + bytes > src)) {
+        ssx_rep<true>(c, 4);
+        return;
+    }
+    memcpy(ssx_ptr(c.edi), ssx_ptr(c.esi), bytes);
+    c.edi += bytes;
+    c.esi += bytes;
+    c.ecx = 0;
+}
+
 static inline float* ssx_floats(uint32_t a) {
     return reinterpret_cast<float*>(ssx_ptr(a));
 }
 
 // Share the packet builders with the C port. They validate the entire
 // operation before writing and only need the volatile output registers.
+extern "C" int ssx_attribute(uint32_t, uint32_t*, uint32_t*, uint32_t*);
 extern "C" int ssx_bind_stream(uint32_t, uint32_t*, uint32_t*, uint32_t*);
 extern "C" int ssx_index_packet(uint32_t, uint32_t*, uint32_t*, uint32_t*, void*);
+
+// A null layout releases the current vertex streams without writing a
+// packet. Validate all references before modifying any of them. The guest
+// handles final releases, unusual layouts and pending scheduler yields.
+static inline bool ssx_unbind_streams(X86Context& c) {
+    const uint32_t dev = X86_MEM32(0x24b0d8);
+    if (!ssx_ram(dev, 0xb28) || !c.host)
+        return false;
+    const uint32_t count = X86_MEM32(dev + 0xaf4);
+    int& budget = *static_cast<int*>(c.host);
+    if (count > 4 || budget < int(count))
+        return false;
+    uint32_t buffers[4];
+    for (unsigned i = 0; i < count; ++i) {
+        uint32_t buf = X86_MEM32(dev + 0xaf8 + i * 12);
+        if (!buf || !ssx_ram(buf, 12) || !(uint32_t(X86_MEM32(buf)) & 0xffff))
+            return false;
+        buffers[i] = buf;
+    }
+    budget -= int(count);
+    X86_MEM32(0x24ac38) = (uint32_t(X86_MEM32(0x24ac38)) & ~0x40000000u) | 0x70;
+    for (unsigned i = 0; i < count; ++i) {
+        uint32_t buf = buffers[i];
+        X86_MEM32(buf + 8) = uint32_t(X86_MEM32(dev + 44));
+        c.ecx = c.edx = uint32_t(X86_MEM32(buf)) - 0x80000;
+        X86_MEM32(buf) = c.edx;
+    }
+    X86_MEM32(dev + 0xaf4) = 0;
+    c.eax = count;
+    c.esp += 16;
+    return true;
+}
 
 // PAL DrawIndexedVertices has already flushed dirty state at 0023148D.
 // Reuse the clean packet writer only if it won't need to rebind streams.
@@ -151,10 +200,18 @@ template <uint32_t pc> static inline bool ssx_leaf(X86Context& c) {
         c.esp += basis ? 8 : 12;
         return true;
     }
+    if constexpr (pc == 0x2317b0) {
+        if (!native_leaves || !ssx_attribute(c.esp, &c.eax, &c.ecx, &c.edx))
+            return false;
+        c.esp += 24;
+        return true;
+    }
     if constexpr (pc == 0x232fc0 || pc == 0x231470) {
         if (!native_leaves || c.df || !ssx_ram(c.esp, 16))
             return false;
         if constexpr (pc == 0x232fc0) {
+            if (!uint32_t(X86_MEM32(c.esp + 4)))
+                return ssx_unbind_streams(c);
             if (!ssx_bind_stream(c.esp, &c.eax, &c.ecx, &c.edx))
                 return false;
         } else if (!ssx_index_packet(c.esp, &c.eax, &c.ecx, &c.edx, c.mm))

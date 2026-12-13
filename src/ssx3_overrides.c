@@ -4770,25 +4770,36 @@ int ssx3_TerrainAttributes(uint32_t *frame)
 #endif
 
 /* A terrain patch sets eight immediate float4 attributes. */
+#ifdef SSX3_ARM_MATH
+int ssx_attribute(uint32_t sp, uint32_t *eax, uint32_t *ecx, uint32_t *edx)
+{
+    uint32_t dev = MEM32(0x24b0d8);
+    if (!race_ram(dev, 8) || !race_ram(sp, 24)) return 0;
+    uint32_t put = MEM32(dev);
+    if (put >= MEM32(dev + 4) || !race_ram(put, 20)) return 0;
+    uint32_t attr = MEM32(sp + 4);
+    uint32_t *cmd = (uint32_t *)race_ptr(put);
+    uint32x4_t v = vld1q_u32((const uint32_t *)race_ptr(sp + 8));
+    cmd[0] = attr == UINT32_MAX ? 0x101518 : 0x101a00 + attr * 16;
+    vst1q_u32(cmd + 1, v);
+    *ecx = v[2];
+    *edx = v[3];
+    *eax = put + 20;
+    ST32(dev, put + 20);
+    return 1;
+}
+#endif
+
 void sub_002317B0(void)
 {
 #ifdef SSX3_ARM_MATH
-    uint32_t sp = g_esp, dev = MEM32(0x24b0d8);
-    if (native_render_on() && race_ram(dev, 8) && race_ram(sp, 24)) {
-        uint32_t put = MEM32(dev);
-        if (put < MEM32(dev + 4) && race_ram(put, 20)) {
-            uint32_t attr = MEM32(sp + 4);
-            uint32_t *cmd = (uint32_t *)race_ptr(put);
-            uint32x4_t v = vld1q_u32((const uint32_t *)race_ptr(sp + 8));
-            cmd[0] = attr == UINT32_MAX ? 0x101518 : 0x101a00 + attr * 16;
-            vst1q_u32(cmd + 1, v);
-            g_ecx = v[2];
-            g_edx = v[3];
-            g_eax = put + 20;
-            ST32(dev, g_eax);
-            g_esp = sp + 24;
-            return;
-        }
+    uint32_t a, c, d;
+    if (native_render_on() && ssx_attribute(g_esp, &a, &c, &d)) {
+        g_eax = a;
+        g_ecx = c;
+        g_edx = d;
+        g_esp += 24;
+        return;
     }
 #endif
     sub_002317B0_gen();

@@ -142,11 +142,7 @@ setup (001F1F20), which locks the rotating buffers, appeared in 0.2%.
 
 On EXEC, 16.8% of 772 busy samples landed in `nv2a_pb_exec_method`,
 9.3% in `nv2a_pb_run` and 3.4% in `nv2a_pb_exec_bulk`. Sleep samples
-fell from 46.0% in the lightest group to 7.1% in the busiest. A good
-next experiment is to count successive stream, texture and constant
-packets by method and measure how often they repeat unchanged between
-draws. Check both producer and executor costs. Equal data can still
-carry reference, fence or draw side effects.
+fell from 46.0% in the lightest group to 7.1% in the busiest.
 
 ### Measured change
 
@@ -172,3 +168,70 @@ one-second update plus render averages was 13.9 ms and the GPU scene
 peak was 11.71 ms. No interval reached 25 ms. This route averaged 453
 incoming draws per frame, so it provides limited evidence about sustained
 heavy scenes. Use the paired timings above to attribute the speedup.
+
+## Metro-City state traffic
+
+A temporary scanner based on `b8065eb` counted subchannel-zero methods in
+60-flip windows. Five windows averaged at least 900 nonzero BEGIN commands
+per flip. In these 300 frames the scanner counted about 20,881 packets per
+frame, including 8,190 single-word packets. It omitted methods seen fewer
+than 100 times per window and payloads outside the contiguous scan range.
+BEGIN counts and guest indexed draws measure different stages.
+
+| Starting method | Packets/frame | Payload words/frame |
+|---|---:|---:|
+| Vertex constant data (0B80) | 2,748 | 36,698 |
+| Constant load index (1EA4) | 1,959 | 1,959 |
+| Vertex stream offsets (1720) | 946 | 11,333 |
+| Vertex formats (1760) | 946 | 15,129 |
+
+For 902 format packets per frame every word matched the last observed
+write to its register within the window. Only 273 stream offset packets
+matched in full. Constant uploads advance a destination cursor, so equal
+payloads alone cannot establish that an upload is redundant.
+
+Two experiments measured EXEC thread ticks between flips. A shortcut in
+the scanner for common packet headers cost 0.084 ms per flip. A second
+version compared full format blocks and moved common scalar methods out
+of the large dispatcher. Across 837 four-frame groups the apparent
+saving was 0.039 ms, with +0.239 ms in ABBA order and −0.177 ms in BAAB
+order. Neither experiment justified a change to the executor. These
+measurements include scheduling effects and work from adjacent frames.
+
+The PAL decompile of 001F95F0 shows eight immediate attribute writes per
+terrain patch. The SDK now passes live registers to the existing packet
+builder (002317B0). The null layout path in 00232FC0 updates timestamps,
+stream references and dirty flags without crossing the register bridge.
+It checks all buffers first so the translation can still perform a final
+release or yield. Both paths preserve the command stream. The two shader
+copies at 0023223B and 00232301 use a contiguous copy for disjoint RAM
+ranges and retain guest ordering for overlap, including high RAM aliases.
+
+Within one race, a prototype of the attribute and release paths saved
+0.242 ms per render across 641 randomized four-frame groups. The shader
+copy experiment averaged 0.122 ms saved in a separate race, with a large
+difference between test orders. The combined test below is the estimate
+for the retained changes. It used the original executor and buffered
+timings in batches of 31 groups. The first batch after the briefing was
+excluded to avoid mixing in earlier frames.
+
+| Render time | Groups | Original (ms) | Optimized (ms) | Saved (ms) |
+|---|---:|---:|---:|---:|
+| All | 837 | 8.660 | 8.365 | 0.295 |
+| ABBA | 442 | 8.693 | 8.403 | 0.290 |
+| BAAB | 395 | 8.623 | 8.321 | 0.302 |
+| Group mean ≥11 ms | 38 | 11.407 | 11.065 | 0.341 |
+
+A is the original path and B is the optimized path. The last row selects
+by mean elapsed render time across all four frames. Its sample is small
+and can include scheduling delays. The estimates cover the game thread
+only. They do not measure an improvement in EXEC or GPU time.
+
+The standard build on the Lite averaged 59.970 FPS over 3,900 Metro
+intervals. Windows averaging at least 900 draws covered 1,862 intervals
+at 59.913 FPS with p99 20.426 ms. One interval reached 25 ms in the full
+race (25.979 ms). Across the run, the p90 of one-second update plus render
+averages was 15.1 ms, leaving 1.6 ms at 60 FPS by that measure. GPU scene
+time averaged 7.10 ms and peaked at 11.89 ms. The route averaged 776
+incoming draws and 498 submitted draws per frame, so the earlier 453-draw
+run is unsuitable as a direct timing baseline.

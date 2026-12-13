@@ -50,7 +50,10 @@ for f in [gen/'x86_recomp_shared.h', *gen.glob('*.cpp')]:
         text = re.sub(r'^(\s*X86_PUSHL\(0x23148Du\); \{ [^{}\n]*'
                       r'xbe_sub_002381C0\(ctx, base\); [^{}\n]*\})$',
                       r'\1\n\tif (ssx_submit_indices(ctx, base)) return;', text, flags=re.M)
-        if 'ssx_direct<' in text or 'ssx_submit_indices(' in text:
+        # Constant cache and pushbuffer uploads in the PAL renderer.
+        text = re.sub(r'(// (?:00232301|0023223B) rep movsd\n[^\n]*?)x86_rep_movs\(ctx, base, 4\);',
+                      r'\1ssx_upload_words(ctx);', text)
+        if 'ssx_direct<' in text or 'ssx_submit_indices(' in text or 'ssx_upload_words(' in text:
             text = '#include "leaf.h"\n' + text
         # Specialize simple stack-relative word transfers. Match only
         # register operands so no side effects can move across the access.
