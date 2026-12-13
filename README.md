@@ -22,6 +22,7 @@ NV2A support. Windows and Docker use the legacy translator by default.
 
 The build produces `dist/switch/ssx3nx/SSX3NX.nro`.
 See [Switch setup and controls](switch/README.txt) for installation and settings.
+See [hardware profiling](docs/profiling.md) for the automated Snow Jam test.
 
 ## Credits and acknowledgments
 
