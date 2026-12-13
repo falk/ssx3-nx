@@ -1110,6 +1110,8 @@ static int split_on(void)
     return s_split.on;
 }
 
+static size_t format_lock_wait(char *line, size_t size, double ms);
+
 /* After an update: print the second just finished. Only the game thread
  * runs the in-game update and render, so no locking. */
 static void split_report(LONGLONG now)
@@ -1130,7 +1132,11 @@ static void split_report(LONGLONG now)
     r = (double)s_split.ren * ms;
     k = (double)s_split.kick * ms;
     o = wall - u - r;
-    fprintf(stderr, "[SPLIT] %.2f s: %u updates %.2f ms avg (max %.2f), %u renders %.2f ms avg (max %.2f); "
+    /* Each stderr write can be a synchronous nxlink send. Keep both
+     * reports in one write between the simulation and render. */
+    char line[2048];
+    int len = snprintf(line, sizeof line,
+            "[SPLIT] %.2f s: %u updates %.2f ms avg (max %.2f), %u renders %.2f ms avg (max %.2f); "
             "ms/s update %.0f render %.0f other %.0f; per frame U %.1f R %.1f O %.1f ms; "
             "kicks %u (%u inline) %.2f ms\n",
             wall / 1000.0, s_split.nupd, s_split.nupd ? u / s_split.nupd : 0.0, (double)s_split.upd_max * ms,
@@ -1139,11 +1145,11 @@ static void split_report(LONGLONG now)
             s_split.nren ? u / s_split.nren : 0.0, s_split.nren ? r / s_split.nren : 0.0,
             s_split.nren ? o / s_split.nren : 0.0,
             s_split.nkick, s_split.nkick_inline, k);
-    {
-        extern void ssx3_LockWaitReport(double ms_per_tick);
-        ssx3_LockWaitReport(ms);
+    if (len > 0 && (size_t)len < sizeof line) {
+        size_t extra = format_lock_wait(line + len, sizeof line - len, ms);
+        fwrite(line, 1, len + extra, stderr);
+        fflush(stderr);
     }
-    fflush(stderr);
     s_split.t0 = now;
     s_split.upd = s_split.ren = s_split.kick = 0;
     s_split.upd_max = s_split.ren_max = 0;
@@ -3592,31 +3598,34 @@ static unsigned s_lw_direct, s_lw_reached, s_lw_timeout, s_lw_pending;
 static LONGLONG s_lw_dwait, s_lw_dmax;
 static int s_lw_fix = -1;
 
-void ssx3_LockWaitReport(double ms)
+static size_t format_lock_wait(char *line, size_t size, double ms)
 {
-    int i, any = 0;
-    for (i = 0; i < LW_SITES; i++) {
+    size_t len = 0;
+    for (int i = 0; i < LW_SITES; i++) {
         if (!s_lw[i].n)
             continue;
-        if (!any)
-            fprintf(stderr, "[LOCKWAIT]");
-        any = 1;
-        fprintf(stderr, " %08X: %u locks, full %u %.2f ms, time %u %.2f ms, none %u %.2f ms, max %.2f;",
+        int n = snprintf(line + len, size - len,
+                "%s %08X: %u locks, full %u %.2f ms, time %u %.2f ms, none %u %.2f ms, max %.2f;",
+                len ? "" : "[LOCKWAIT]",
                 s_lw[i].site, s_lw[i].n, s_lw[i].nfull, (double)s_lw[i].full * ms,
                 s_lw[i].ntime, (double)s_lw[i].time * ms, s_lw[i].nnone, (double)s_lw[i].none * ms,
                 (double)s_lw[i].max * ms);
+        if (n > 0 && (size_t)n < size - len) len += n;
         s_lw[i].n = s_lw[i].nfull = s_lw[i].ntime = s_lw[i].nnone = 0;
         s_lw[i].full = s_lw[i].time = s_lw[i].none = s_lw[i].max = 0;
     }
-    if (any || s_lw_direct || s_lw_reached) {
-        fprintf(stderr, "%s direct fence wait %s: %u waits %.2f ms (max %.2f), %u already reached,"
+    if (len || s_lw_direct || s_lw_reached) {
+        int n = snprintf(line + len, size - len, "%s direct fence wait %s: %u waits %.2f ms (max %.2f), %u already reached,"
                 " %u fence not yet queued, %u timeouts\n",
-                any ? "" : "[LOCKWAIT]", s_lw_fix > 0 ? "on" : "off", s_lw_direct,
+                len ? "" : "[LOCKWAIT]", s_lw_fix > 0 ? "on" : "off", s_lw_direct,
                 (double)s_lw_dwait * ms, (double)s_lw_dmax * ms, s_lw_reached, s_lw_pending,
                 s_lw_timeout);
+        if (n > 0 && (size_t)n < size - len) len += n;
+        else len = 0;
     }
     s_lw_direct = s_lw_reached = s_lw_timeout = s_lw_pending = 0;
     s_lw_dwait = s_lw_dmax = 0;
+    return len;
 }
 
 /* D3D's test: time t is reached once cur - t >= cur - fence. */

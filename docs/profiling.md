@@ -163,7 +163,7 @@ Savings were 0.323 ms in ABBA order and 0.316 ms in BAAB order. The
 141 groups averaging at least 11 ms across both paths saved 0.467 ms.
 
 The final run without sampling averaged 60.004 FPS over 3,960 intervals.
-The 429 intervals in 900+ draw windows averaged 59.973 FPS. The p90 of
+The 429 intervals with 900+ incoming draws averaged 59.973 FPS. The p90 of
 one-second update plus render averages was 13.9 ms and the GPU scene
 peak was 11.71 ms. No interval reached 25 ms. This route averaged 453
 incoming draws per frame, so it provides limited evidence about sustained
@@ -228,7 +228,7 @@ and can include scheduling delays. The estimates cover the game thread
 only. They do not measure an improvement in EXEC or GPU time.
 
 The standard build on the Lite averaged 59.970 FPS over 3,900 Metro
-intervals. Windows averaging at least 900 draws covered 1,862 intervals
+intervals. The 1,862 intervals with at least 900 incoming draws ran
 at 59.913 FPS with p99 20.426 ms. One interval reached 25 ms in the full
 race (25.979 ms). Across the run, the p90 of one-second update plus render
 averages was 15.1 ms, leaving 1.6 ms at 60 FPS by that measure. GPU scene
@@ -285,9 +285,68 @@ race averaged at least 11 ms of elapsed render time. The 300-strip
 row selects by bypass volume, independent of total frame draw count.
 
 The standard build averaged 60.000 FPS across 4,020 intervals. The
-591 intervals in windows averaging at least 900 draws ran at 60.004 FPS
+591 intervals with at least 900 incoming draws ran at 60.004 FPS
 with p99 21.846 ms. The longest interval in the race was 24.813 ms.
 The p90 of one-second update plus render averages was 13.7 ms, leaving
 3.0 ms by that measure. GPU scene time peaked at 11.64 ms. This route
 averaged 578 incoming draws per frame versus 776 in the earlier run, so
 the change in headroom cannot be attributed to the bypass alone.
+
+## Metro-City present cadence
+
+Temporary Switch Lite builds based on `440418b` recorded the game update,
+render, executor flip entry, image acquisition, queue submission and latest
+display VSYNC event. The trace buffered records in memory until the end of
+the sample. It excluded the first 129 game renders. A second build used a
+GPU timestamp after the display pass, read back after the existing frame
+fence. It sampled the GPU and host clocks together every 300 frames.
+
+The first capture covered 2,181 presents. For the 35 intervals of at least
+20 ms, the mean gap between entries to the renderer's flip function was
+22.20 ms. The corresponding gap between returns was 22.19 ms. Across the
+capture, image acquisition averaged 0.226 ms (max 0.555 ms), and submission
+averaged 0.271 ms. EXEC used 11.62 ms of CPU per flip overall and 11.77 ms
+during the long intervals. The display queue reported two pending buffers
+throughout this run, with one observed VSYNC event per present interval.
+
+The once-per-second update and lock reports coincided with 34 of those
+35 long intervals. In a separate capture with GPU timestamps, 30 of 32
+long intervals coincided with the reports. The latest GPU completion
+relative to a 60 Hz grid was also a report frame. These timings describe
+CPU and GPU work. Neither a VSYNC event nor queue depth identifies the
+image the panel actually scanned out.
+
+With two swapchain images, GPU completion intervals were steadier but
+the mean delay from CPU present return to GPU completion grew from 7.8
+to 14.1 ms in two runs averaging 557 and 552 incoming draws respectively.
+The two-image run still had 36 CPU intervals of at least 20 ms, all on
+report frames. The runs started at different VSYNC phases. Keep the
+three-image swapchain and avoid adding a second frame limiter.
+
+### Cost of the profiling output
+
+The game thread writes the update and lock reports between update and
+render. In an ABBA comparison within one race, B formatted both lines in
+memory and wrote them together. The timings below cover only the frames
+that emitted reports. The timer around the report included the flush.
+
+| nxlink output | Reports | Mean cost | Maximum cost | Mean CPU present interval |
+|---|---:|---:|---:|---:|
+| Separate writes | 18 | 5.338 ms | 7.320 ms | 21.591 ms |
+| Combined write | 18 | 0.344 ms | 0.868 ms | 17.203 ms |
+
+The combined report spent an average of 0.055 ms formatting the text.
+The change affects runs with split statistics enabled. For a pacing-only
+control, leave `SSX3NX_PACING_STATS=1` enabled and set
+`SSX3NX_SPLIT_STATS=0`. That control omits the update and render
+summaries needed by `--headroom`.
+
+The standard build with the combined write and all benchmark reports
+enabled averaged 60.000 FPS. Both races covered 4,020 present intervals.
+Compared with the preceding terrain run, p99 fell from 21.354 to
+18.566 ms, the worst interval fell from 24.813 to 20.157 ms and the
+number reaching 20 ms fell from 60 to 2. At 900 or more incoming draws,
+p99 was 18.631 ms across 841 frames. Update plus render p90 was 14.1 ms
+and the GPU scene peaked at 11.94 ms. The two routes averaged 578 and
+595 incoming draws respectively. Use the paired measurements to
+attribute the reporting cost.
