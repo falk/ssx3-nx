@@ -73,7 +73,22 @@ enum {
     COLOR_DEPTH_BYTES = offsetof(VkrDrawState, alpha_func),
     STENCIL_BYTES = offsetof(VkrDrawState, rider) - offsetof(VkrDrawState, stencil_test)
 };
+/* Own the data until submission. The executor reuses its vertex and index
+ * arrays as soon as the callback returns. */
+typedef struct {
+    VkrDrawState state;
+    unsigned count, bytes, vertices, stride, raw_slots;
+    bool restart;
+    uint16_t indices[2048];
+    _Alignas(16) uint8_t data[32768];
+} DrawBatch;
+
+static void flush_batch(VkrContext *c);
+
 struct VkrContext {
+    DrawBatch batch;
+    unsigned merged;
+    bool batching, batch_raw;
     DkDevice dev;
     DkQueue queue;
     DkCmdBuf cmd;
@@ -301,6 +316,7 @@ static inline void stream_upload(uint8_t *restrict dst, const void *src, size_t 
 static bool upload(VkrContext *c, VkrTex *t, const void *data, unsigned bytes)
 {
     begin(c);
+    flush_batch(c);
     unsigned off = reserve(c, bytes, 256);
     if (off == UINT32_MAX)
         return false;
@@ -385,6 +401,9 @@ VkrContext *vkr_create(void)
         !image(c, &c->ramp, 256, 1, DkImageFormat_RGBA8_Unorm, 0, 2, false) ||
         !image(c, &c->overlay, OVW, OVH, DkImageFormat_RGBA8_Unorm, 0, 3, false))
         goto fail;
+    const char *batch = getenv("SSX3NX_BATCH");
+    c->batching = !batch || atoi(batch);
+    c->batch_raw = !batch || atoi(batch) != 2;
     c->serial = 1;
     const char *stats = getenv("RECOMP_VKR_STATS");
     c->stats = stats && atoi(stats);
@@ -443,6 +462,7 @@ static void target_size(VkrContext *c, Target *t, unsigned w, unsigned h, float 
 {
     if (t->w == w && t->h == h && t->z == z)
         return;
+    flush_batch(c);
     t->w = w;
     t->h = h;
     t->z = z;
@@ -467,6 +487,7 @@ void vkr_set_scissor(VkrContext *c, uint32_t x, uint32_t y, uint32_t w, uint32_t
     DkScissor guest = {x, y, w, h};
     if (c->scissor_valid && !memcmp(&c->guest_scissor, &guest, sizeof guest))
         return;
+    flush_batch(c);
     c->guest_scissor = guest;
     c->scissor_valid = true;
     Target *t = c->rt;
@@ -486,6 +507,7 @@ void vkr_clear_ds(VkrContext *c, int z, float value, int stencil, uint32_t ref)
 {
     if (z || stencil) {
         begin(c);
+        flush_batch(c);
         dkCmdBufClearDepthStencil(c->cmd, z, value, stencil ? 255 : 0, ref);
     }
 }
@@ -493,6 +515,7 @@ void vkr_clear_ds(VkrContext *c, int z, float value, int stencil, uint32_t ref)
 void vkr_clear(VkrContext *c, const float rgba[4], int z, float value)
 {
     begin(c);
+    flush_batch(c);
     if (rgba)
         dkCmdBufClearColor(c->cmd, 0, DkColorMask_RGBA, rgba);
     vkr_clear_ds(c, z, value, 0, 0);
@@ -521,6 +544,7 @@ int vkr_offscreen_use(VkrContext *c, uint32_t key, uint32_t w, uint32_t h, float
     }
     target_size(c, t, w, h, z);
     if (c->rt != t) {
+        flush_batch(c);
         dkCmdBufBarrier(c->cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
         bind_target(c, t);
     }
@@ -530,6 +554,7 @@ int vkr_offscreen_use(VkrContext *c, uint32_t key, uint32_t w, uint32_t h, float
 void vkr_offscreen_done(VkrContext *c)
 {
     if (c->rt != &c->main) {
+        flush_batch(c);
         dkCmdBufBarrier(c->cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
         bind_target(c, &c->main);
     }
@@ -613,6 +638,7 @@ int vkr_tex_update(VkrContext *c, VkrTex *t, uint64_t key, const uint32_t *p)
     if (!*link)
         return 0;
     begin(c);
+    flush_batch(c);
     dkCmdBufBarrier(c->cmd, DkBarrier_Full, DkInvalidateFlags_Image);
     if (!upload(c, t, p, t->w * t->h * 4))
         return 0;
@@ -809,8 +835,8 @@ static void shaders(VkrContext *c, const DkShader *vs, const DkShader *fs)
 /* Raw vertex inputs: copy the guest byte ranges and write the table
  * xbox_vsh.vert decodes them by, two uvec4 per input slot: {byte offset of
  * the first vertex's element, stride, kind, components}, then the immediate
- * value. Returns the table's uvec4 index, 0 if the frame ran out of room. */
-static unsigned upload_raw(VkrContext *c, const VkrDrawState *s)
+ * value. Snapshot guest memory now, even for deferred draws. */
+static bool prepare_raw(VkrContext *c, const VkrDrawState *s, uint32_t table[][8])
 {
     unsigned roff[16], bytes = 0;
     if (s->raw_nranges > 16 || s->raw_nin > 16)
@@ -828,10 +854,6 @@ static unsigned upload_raw(VkrContext *c, const VkrDrawState *s)
     c->raw_bytes += bytes;
     if (bytes > c->raw_max)
         c->raw_max = bytes;
-    unsigned toff = reserve(c, s->raw_nin * 32, 16);
-    if (toff == UINT32_MAX)
-        return 0;
-    uint32_t table[16][8];
     for (unsigned k = 0; k < s->raw_nin; k++) {
         const VkrRawInput *in = &s->raw[k];
         uint32_t offset = in->kind >= 2 && in->range < s->raw_nranges ? roff[in->range] + in->offset : 0;
@@ -841,12 +863,11 @@ static unsigned upload_raw(VkrContext *c, const VkrDrawState *s)
         table[k][3] = in->n;
         memcpy(&table[k][4], in->imm, 16);
     }
-    stream_upload(c->cpu + toff, table, s->raw_nin * 32);
-    return toff / 16;
+    return true;
 }
 
 static int draw(VkrContext *c, const void *vertices, unsigned bytes, unsigned stride, const uint32_t *idx,
-                unsigned n, const VkrDrawState *s)
+                unsigned n, const VkrDrawState *s, unsigned raw_slots)
 {
     begin(c);
     if (!c->white_ready) {
@@ -862,9 +883,17 @@ static int draw(VkrContext *c, const void *vertices, unsigned bytes, unsigned st
     unsigned vb = reserve(c, bytes, 16), ib = reserve(c, index_bytes, 4);
     if (ub == UINT32_MAX || vb == UINT32_MAX || ib == UINT32_MAX)
         return 0;
-    unsigned raw = 0;
-    if (s->raw && !(raw = upload_raw(c, s)))
-        return 0;
+    unsigned raw = raw_slots ? vb / 16 : 0;
+    if (s->raw) {
+        uint32_t table[16][8];
+        if (!prepare_raw(c, s, table))
+            return 0;
+        unsigned toff = reserve(c, s->raw_nin * 32, 16);
+        if (toff == UINT32_MAX)
+            return 0;
+        stream_upload(c->cpu + toff, table, s->raw_nin * 32);
+        raw = toff / 16;
+    }
     Target *t = c->rt;
     bool main = t == &c->main;
     Push p = {t->inv_w,
@@ -875,8 +904,8 @@ static int draw(VkrContext *c, const void *vertices, unsigned bytes, unsigned st
               s->u.fog_param[1],
               s->point_size * t->scale,
               s->point_params ? t->scale : 0,
-              vb / 16,
-              stride,
+              raw ? (raw_slots ? 1023u : UINT32_MAX) : vb / 16,
+              raw ? 2 * raw_slots : stride,
               c->prog_off / 16,
               c->const_off / 16 - c->const_first,
               main ? c->squeeze : 1,
@@ -887,7 +916,7 @@ static int draw(VkrContext *c, const void *vertices, unsigned bytes, unsigned st
                256u | ((s->clip2d != 0) << 1) | (s->topology == VKR_TOPO_POINTS && s->point_sprite), 0},
               raw};
     stream_upload(c->cpu + ub, &p, sizeof p);
-    if (stride) {
+    if (stride && !raw) {
         static const uint32_t dense[16] = {1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31};
         /* The first 96 bytes are shared with the fragment stage. */
         _Static_assert(sizeof(Push) <= 96, "vertex column offsets");
@@ -951,10 +980,113 @@ static int draw(VkrContext *c, const void *vertices, unsigned bytes, unsigned st
     return 1;
 }
 
+static void flush_batch(VkrContext *c)
+{
+    DrawBatch *b = &c->batch;
+    if (!b->count)
+        return;
+    unsigned count = b->count;
+    b->count = 0;
+    bool strip = b->restart;
+    if (strip)
+        dkCmdBufSetPrimitiveRestart(c->cmd, true, UINT16_MAX);
+    if (!draw(c, b->data, b->bytes, b->stride, NULL, count, &b->state, b->raw_slots))
+        fprintf(stderr, "[DEKO] batch upload failed at %u bytes\n", c->used);
+    if (strip)
+        dkCmdBufSetPrimitiveRestart(c->cmd, false, 0);
+}
+
+/* Strip restart owns 0xffff. Use only selectors 0..62 and leave the
+ * low ten bits for a vertex within the original raw input table. */
+static bool small_rows(const uint16_t *idx, unsigned n)
+{
+    uint16x8_t high = vdupq_n_u16(0);
+    while (n >= 8) {
+        high = vmaxq_u16(high, vld1q_u16(idx));
+        idx += 8;
+        n -= 8;
+    }
+    if (vmaxvq_u16(high) >= 1024)
+        return false;
+    while (n--)
+        if (*idx++ >= 1024)
+            return false;
+    return true;
+}
+
+/* Only join adjacent draws with identical material, shader inputs and
+ * raster state. The target, scissor, program and constant setters flush
+ * before changing their state. A restart resets strip winding as well. */
+static int draw_rows(VkrContext *c, const void *v, unsigned nv, unsigned stride,
+                     const uint32_t *idx, unsigned n, const VkrDrawState *s)
+{
+    unsigned bytes = nv * (stride ? stride * 16 : sizeof(VkrVertex));
+    DrawBatch *b = &c->batch;
+    unsigned slots = s->raw ? s->raw_nin : 0;
+    begin(c);
+    /* Leave room for the entire pending batch and alignment. The raw
+     * fetch planner limits each draw to 4 MiB plus range padding. Near
+     * the end of the frame arena report failures to the caller directly. */
+    bool room = UP - c->used >= (4u << 20) + sizeof *b + 4096;
+    bool eligible = s->raw ? (c->batch_raw && slots && slots <= 16 && s->indices16 &&
+                              n <= 512 && small_rows(s->indices16, n))
+                           : (n <= 64 && nv && bytes <= 4096);
+    if (!c->batching || !n || !room || !eligible ||
+        (s->topology == VKR_TOPO_TRIANGLES && n % 3) ||
+        (s->topology == VKR_TOPO_LINES && n % 2)) {
+        flush_batch(c);
+        return draw(c, v, bytes, stride, idx, n, s, 0);
+    }
+    if (slots) {
+        bytes = slots * 32;
+        nv = 1024;
+    }
+    if (b->count && (b->raw_slots != slots || b->vertices >= 63 * 1024 ||
+                     b->stride != stride || b->bytes + bytes > sizeof b->data ||
+                     b->count + n + 1 > sizeof b->indices / sizeof b->indices[0] ||
+                     memcmp(&b->state, s, offsetof(VkrDrawState, columns))))
+        flush_batch(c);
+    if (slots) {
+        unsigned offset = b->count ? b->bytes : 0;
+        if (!prepare_raw(c, s, (uint32_t (*)[8])(b->data + offset)))
+            return 0;
+    }
+    if (!b->count) {
+        b->restart = false;
+        b->raw_slots = slots;
+        b->state = *s;
+        b->state.raw = NULL;
+        b->state.raw_ranges = NULL;
+        b->state.indices16 = b->indices;
+        b->bytes = b->vertices = 0;
+        b->stride = stride;
+    } else {
+        c->merged++;
+        if (s->topology == VKR_TOPO_STRIP) {
+            b->restart = true;
+            b->indices[b->count++] = UINT16_MAX;
+        }
+    }
+    if (!slots)
+        memcpy(b->data + b->bytes, v, bytes);
+    b->bytes += bytes;
+    uint16_t *out = b->indices + b->count;
+    if (s->indices16) {
+        for (unsigned i = 0; i < n; ++i)
+            out[i] = b->vertices + s->indices16[i];
+    } else {
+        for (unsigned i = 0; i < n; ++i)
+            out[i] = b->vertices + idx[i];
+    }
+    b->count += n;
+    b->vertices += nv;
+    return 1;
+}
+
 int vkr_draw(VkrContext *c, const VkrVertex *v, uint32_t nv, const uint32_t *idx, uint32_t n,
              const VkrDrawState *s)
 {
-    return draw(c, v, nv * sizeof *v, 0, idx, n, s);
+    return draw_rows(c, v, nv, 0, idx, n, s);
 }
 
 /* Sparse presets read a dense block starting at slot zero. Compare raw bits
@@ -978,6 +1110,7 @@ static bool upload_constants(VkrContext *c, const float (*constants)[4])
             return true;
         memcpy(c->constants, constants, bytes);
     }
+    flush_batch(c);
     c->const_off = reserve(c, bytes, 16);
     if (c->const_off == UINT32_MAX)
         return false;
@@ -991,6 +1124,7 @@ int vkr_draw_vsh(VkrContext *c, const float *v, uint32_t nv, uint32_t stride, co
 {
     begin(c);
     if (c->prog_len != len || c->prog_hash != hash) {
+        flush_batch(c);
         if (!len || len > 136)
             return 0;
         const DkShader *program = lookup(c, 0, hash, prog, len * 8);
@@ -1022,10 +1156,12 @@ int vkr_draw_vsh(VkrContext *c, const float *v, uint32_t nv, uint32_t stride, co
     if (!stride)
         stride = 1;
     if (s->raw)
-        return draw(c, NULL, 0, 1, idx, n, s);
-    if (s->columns)
-        return draw(c, v + stride * 4, s->column_vecs * 16, 1, idx, n, s);
-    return draw(c, v, nv * stride * 16, stride, idx, n, s);
+        return draw_rows(c, NULL, 0, 1, idx, n, s);
+    if (s->columns) {
+        flush_batch(c);
+        return draw(c, v + stride * 4, s->column_vecs * 16, 1, idx, n, s, 0);
+    }
+    return draw_rows(c, v, nv, stride, idx, n, s);
 }
 
 static bool open_display(VkrContext *c)
@@ -1123,6 +1259,7 @@ static void trace_present(VkrContext *c, uint64_t now)
 int vkr_flip_submit(VkrContext *c)
 {
     begin(c);
+    flush_batch(c);
     Frame *f = &c->frames[c->frame];
     if (c->stats)
         dkCmdBufReportCounter(c->cmd, DkCounter_Timestamp, c->gpu + 16);
@@ -1150,12 +1287,13 @@ int vkr_flip_submit(VkrContext *c)
             fprintf(stderr,
                     "[DEKO] %u frames, avg ms fence %.2f acquire %.2f submit %.2f, "
                     "%u draws, generic VS %u FS %u, upload %u KiB, GPU span avg %.2f max %.2f ms (%u), "
-                    "raw %u draws %llu KiB max %u KiB fail %u\n",
+                    "raw %u draws %llu KiB max %u KiB fail %u merged %u\n",
                     c->stat_frames, c->fence_ticks * ms, c->acquire_ticks * ms, c->submit_ticks * ms,
                     c->batches, c->fallback_vs, c->fallback_fs, c->used >> 10,
                     c->gpu_samples ? c->gpu_ns / (1e6 * c->gpu_samples) : 0,
                     c->gpu_max_ns / 1e6, c->gpu_samples, c->raw_draws,
-                    (unsigned long long)(c->raw_bytes >> 10), c->raw_max >> 10, c->raw_fail);
+                    (unsigned long long)(c->raw_bytes >> 10), c->raw_max >> 10, c->raw_fail, c->merged);
+            c->merged = 0;
             c->raw_draws = c->raw_fail = c->raw_max = 0;
             c->raw_bytes = 0;
             c->stat_frames = c->batches = c->fallback_vs = c->fallback_fs = 0;
@@ -1192,11 +1330,19 @@ void vkr_set_hold(VkrContext *c, int hold) { c->hold = hold; }
 void vkr_set_pillarbox(VkrContext *c, int on)
 {
     if (c->pillar != !!on) {
+        flush_batch(c);
         c->pillar = !!on;
         c->scissor_valid = false;
     }
 }
-void vkr_set_aspect(VkrContext *c, float aspect) { c->squeeze = aspect > 1.34f ? 4.f / (3.f * aspect) : 1; }
+void vkr_set_aspect(VkrContext *c, float aspect)
+{
+    float squeeze = aspect > 1.34f ? 4.f / (3.f * aspect) : 1;
+    if (squeeze != c->squeeze) {
+        flush_batch(c);
+        c->squeeze = squeeze;
+    }
+}
 int vkr_set_display(VkrContext *c, uint32_t w, uint32_t h, float scale) { return 0; }
 uint32_t vkr_width(const VkrContext *c) { return c->main.w; }
 uint32_t vkr_height(const VkrContext *c) { return c->main.h; }

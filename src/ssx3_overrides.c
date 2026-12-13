@@ -4894,6 +4894,40 @@ void sub_00232FC0(void)
 extern void sub_00231470_gen(void);
 
 #ifdef SSX3_ARM_MATH
+/* A base-vertex change rebinds up to sixteen stream addresses before the
+ * indices. Build the optional format packet and address pairs locally so
+ * invalid declarations and ring wraps can still take the guest path. */
+static unsigned race_stream_words(uint32_t *words, uint32_t dev, uint32_t state, uint32_t base)
+{
+    if (!race_ram(dev, 0x794)) return UINT32_MAX;
+    uint32_t decl = MEM32(dev + 0x790);
+    if (!race_ram(decl, 0x114)) return UINT32_MAX;
+    const uint8_t *order = (const uint8_t *)race_ptr(0x335920 + (MEM32(decl + 4) & 16));
+    unsigned count = 0;
+    if (state & 0x10) {
+        words[0] = 0x401760;
+        count = 17;
+    }
+    for (unsigned i = 0; i < 16; ++i) {
+        if (order[i] >= 16) return UINT32_MAX;
+        uint32_t attr = decl + 0x14 + 16 * order[i];
+        uint32_t fmt = MEM32(attr + 8);
+        if (fmt == 2 && !(state & 0x10)) continue;
+        uint32_t slot = MEM32(attr);
+        if (slot >= 16) return UINT32_MAX;
+        uint32_t stream = 0x24d598 + 12 * slot;
+        uint32_t stride = MEM32(stream);
+        if (state & 0x10) words[i + 1] = fmt + (stride << 8);
+        if (fmt == 2) continue;
+        uint32_t buffer = MEM32(stream + 8);
+        if (!buffer) continue;
+        if (!race_ram(buffer, 8)) return UINT32_MAX;
+        words[count++] = 0x41720 + 4 * i;
+        words[count++] = MEM32(buffer + 4) + MEM32(stream + 4) + MEM32(attr + 4) + base * stride;
+    }
+    return count;
+}
+
 /* The SDK streams 16-bit index pairs in aligned packets. Keep the
  * packet boundaries and final scalar index intact. A dirty state
  * update, space reservation that would wrap, or a pending kick needs
@@ -4904,16 +4938,26 @@ int ssx_index_packet(uint32_t sp, uint32_t *out_eax, uint32_t *out_ecx, uint32_t
     uint32_t dev = MEM32(0x24b0d8), state = MEM32(0x24ac38);
     if (n > 8192 || !race_ram(src, 2*n) ||
         !race_ram(dev, 0x24) || (state & 0x3fffff8f)) return 0;
-    if (!(state & 0x40000000) &&
-        ((state & 0x40) || MEM32(dev + 28) != MEM32(dev + 32))) return 0;
+    uint32_t base = MEM32(dev + 28);
+    int rebind = !(state & 0x40000000) && ((state & 0x40) || base != MEM32(dev + 32));
 
     uint32_t flags = MEM32(dev + 8), put = MEM32(dev);
     /* Each 1022 indices add one packet header. Allow the initial
      * alignment header, the tail and another 0x209-word reservation. */
     uint32_t size = 2*n + 4*(n/1022 + 12 + 0x209);
+    if (rebind) size += 49 * 4;
     if ((flags & 0x1000) || !race_ram(put, size) ||
         put + size >= MEM32(dev + 4) + 512 ||
         !(put + size <= src || src + 2*n <= put)) return 0;
+    if (rebind) {
+        if (put >= MEM32(dev + 4)) return 0;
+        uint32_t words[49];
+        unsigned count = race_stream_words(words, dev, state, base);
+        if (count == UINT32_MAX) return 0;
+        ST32(dev + 32, base);
+        memcpy(race_ptr(put), words, count * 4);
+        put += count * 4;
+    }
     ST32(0x24ac38, state & ~0x50u);
     ST32(dev + 8, flags | 0x800);
     uint32_t *cmd = (uint32_t *)race_ptr(put);

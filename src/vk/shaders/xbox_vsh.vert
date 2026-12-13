@@ -76,11 +76,15 @@ uint load32(uint a)
 
 vec4 raw_input(uint slot)
 {
-    uvec4 d = u[pc.raw_desc + 2u * slot];
+    // Raw draws reuse nin as the table stride and in_base as the row mask.
+    // Single draws use stride zero and keep every bit of the vertex index.
+    uint vertex = uint(gl_VertexIndex);
+    uint entry = pc.raw_desc + (vertex >> 10u) * pc.nin + 2u * slot;
+    uvec4 d = u[entry];
     if (d.z == 1u)
-        return uintBitsToFloat(u[pc.raw_desc + 2u * slot + 1u]);
+        return uintBitsToFloat(u[entry + 1u]);
     vec4 r = vec4(0.0, 0.0, 0.0, 1.0);
-    uint a = d.x + uint(gl_VertexIndex) * d.y, n = d.w;
+    uint a = d.x + (vertex & pc.in_base) * d.y, n = d.w;
     if (d.z == 2u) {                            /* D3DCOLOR: B G R A bytes */
         uint x = load32(a);
         r = vec4((uvec4(x >> 16u, x >> 8u, x, x >> 24u)) & 255u) / 255.0;

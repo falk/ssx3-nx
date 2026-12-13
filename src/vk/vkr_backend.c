@@ -534,9 +534,33 @@ static int pick_target(const Nv2aTarget *t, int *offscreen)
     return is_main(t);
 }
 
+/* Keep HUD placement and pillarboxing consistent for the entire frame.
+ * On Switch the executor otherwise walks the guest menu list twice for
+ * each draw. Refresh lazily after the flip, before the first HUD test. */
+#ifdef SSX3_DEKO3D
+static int s_frame_wide = -1, s_frame_ingame, s_frame_split;
+static int frame_wide(void)
+{
+    if (s_frame_wide < 0) {
+        s_frame_ingame = ssx3_InGame();
+        s_frame_split = ssx3_SplitScreen();
+        s_frame_wide = ssx3_WidescreenNow();
+        vkr_set_pillarbox(s_vk, !s_frame_wide && !stretch_now());
+    }
+    return s_frame_wide;
+}
+#else
+#define frame_wide ssx3_WidescreenNow
+#define s_frame_split ssx3_SplitScreen()
+#endif
+
 static void fill_state(const Nv2aTarget *t, VkrDrawState *st)
 {
+#ifdef SSX3_DEKO3D
+    frame_wide();
+#else
     vkr_set_pillarbox(s_vk, !ssx3_WidescreenNow() && !stretch_now());
+#endif
     VkrUniforms *u = &st->u;
     int k;
     st->point_size = t->point_size;
@@ -1198,7 +1222,11 @@ static int hud_edges_on(void)
         const char *e = getenv("RECOMP_HUD_EDGES");
         on = !(e && *e == '0');
     }
-    return on && ssx3_InGame() && ssx3_WidescreenNow();   /* the race HUD only, not the frontend */
+#ifdef SSX3_DEKO3D
+    return on && frame_wide() && s_frame_ingame;
+#else
+    return on && ssx3_InGame() && ssx3_WidescreenNow();
+#endif
 }
 
 static int hud_near(const HudBox *a, const HudBox *b, float dx)
@@ -2293,9 +2321,9 @@ static int be_draw(const Nv2aTarget *t, uint32_t prim, const Nv2aVshOutput *v, u
             st.keep_edges = mx - mn > gw * 0.9f;
             if (st.keep_edges && !offscreen && !ssx3_InGame() && tile_row(v, n, gw))
                 st.keep_edges = 2;
-            st.clip2d = !offscreen && !st.keep_edges && n && v[0].pos[3] == 1.0f && ssx3_WidescreenNow();
+            st.clip2d = !offscreen && !st.keep_edges && n && v[0].pos[3] == 1.0f && frame_wide();
             /* stretched frontend: every pass at full width, nothing squeezed */
-            if (!offscreen && (stretch_now() || ssx3_SplitScreen())) {
+            if (!offscreen && (stretch_now() || s_frame_split)) {
                 st.keep_edges = 2;
                 st.clip2d = 0;
             }
@@ -2465,7 +2493,7 @@ static int be_draw_vsh_rows(const Nv2aTarget *t, uint32_t prim, const float *in,
         fill_state(t, &st);
         st.topology = topo;
         st.keep_edges = 1;              /* 2D here only with the HUD layout off */
-        if (!offscreen && (stretch_now() || ssx3_SplitScreen()))
+        if (!offscreen && (stretch_now() || s_frame_split))
             st.keep_edges = 2;          /* stretched frontend / split screen: full width */
         if (s_gl_on < 0) s_gl_on = getenv("RECOMP_GLITCH_CATCH") != NULL;
         if (s_gl_on) gl_record(prim, n, NULL, offscreen, 1);
@@ -2828,6 +2856,9 @@ static void be_flip(const Nv2aTarget *t)
     if (s_hud_trace < 0)
         s_hud_trace = getenv("RECOMP_HUD_TRACE") ? atoi(getenv("RECOMP_HUD_TRACE")) : 0;
     hud_build_groups();                 /* this frame's elements, for the next */
+#ifdef SSX3_DEKO3D
+    s_frame_wide = -1;
+#endif
     s_stretch_frame = ssx3_StretchMenus();  /* the next frame's layout */
     movie_probe_flip();
     s_spike_frame++;

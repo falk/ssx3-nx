@@ -353,7 +353,7 @@ static int test_draw(void)
 }
 
 /* Check every supported index count at all eight word offsets. */
-static uint8_t sample[16640];
+static uint8_t sample[16800];
 static int test_indices(void)
 {
     for (unsigned i = 0; i < 8192; i++) {
@@ -361,9 +361,22 @@ static int test_indices(void)
         ST32(0x410000 + 4 * i, seed);
     }
     uint32_t dev = 0x24b0e0;
+    /* Both declaration orders, unused attributes and an unbound stream. */
+    ST32(dev + 0x790, 0x530000);
+    for (unsigned i = 0; i < 16; ++i) {
+        ram[0x335920 + i] = i;
+        ram[0x335930 + i] = 15 - i;
+        ST32(0x530014 + 16*i, i % 4);
+        ST32(0x530018 + 16*i, 9*i);
+        ST32(0x53001c + 16*i, i % 5 ? 0x42 : 2);
+        ST32(0x24d598 + 12*i, 8 + 4*i);
+        ST32(0x24d59c + 12*i, 29*i);
+        ST32(0x24d5a0 + 12*i, i == 2 ? 0 : 0x540000 + 16*i);
+        ST32(0x540004 + 16*i, 0x81000000 + 64*i);
+    }
     for (unsigned n = 0; n <= 8192; n++)
         for (unsigned pad = 0; pad < 8; pad++) {
-            unsigned len = n * 2 + 128;
+            unsigned len = n * 2 + 352;
             uint32_t put0 = 0x500000 + pad * 4;
             uint32_t reg[32] = {0};
             for (unsigned mode = 0; mode < 2; mode++) {
@@ -375,11 +388,12 @@ static int test_indices(void)
                 g_ebx = 14;
                 memset(ram + put0, 0x33, len);
                 ST32(0x24b0d8, dev);
-                ST32(0x24ac38, (n & 1) ? 0x40000070 : 0x30);
+                ST32(0x530004, n & 16);
+                ST32(0x24ac38, (n & 1) ? 0x40000070 : (n & 2) ? 0x70 : 0x20);
                 ST32(dev, put0);
                 ST32(dev + 4, put0 + 0x20000);
                 ST32(dev + 8, 55);
-                ST32(dev + 28, 44);
+                ST32(dev + 28, (n & 4) ? 44 : (n & 8) ? 0 : 111);
                 ST32(dev + 32, 44);
                 ST32(g_esp + 4, 6);
                 ST32(g_esp + 8, n);
@@ -395,7 +409,7 @@ static int test_indices(void)
                 uint32_t r[32] = {g_eax,           g_edx,           g_ecx,          g_esp,
                                   g_ebp,           g_seh_ebp,       g_ebx,          g_esi,
                                   g_edi,           MEM32(dev),      MEM32(dev + 8), MEM32(0x24ac38),
-                                  MEM32(0x610004), MEM32(0x610008), MEM32(0x61000c)};
+                                  MEM32(0x610004), MEM32(0x610008), MEM32(0x61000c), MEM32(dev + 32)};
                 memcpy(r + 16, &g_mm0, 64);
                 if (!mode) {
                     memcpy(reg, r, sizeof r);
@@ -462,6 +476,70 @@ static int test_fetch(void)
                     return 4;
             }
     }
+    return 0;
+}
+
+static int test_batch(void)
+{
+    static VkrContext gpu;
+    gpu.batching = gpu.batch_raw = true;
+    uint16_t indices[] = {0, 1, 2, 3};
+    VkrDrawState s = {.topology = VKR_TOPO_STRIP, .indices16 = indices};
+    float vertices[16] = {1};
+    draw_rows(&gpu, vertices, 4, 1, NULL, 4, &s);
+    vertices[0] = 2;
+    draw_rows(&gpu, vertices, 4, 1, NULL, 4, &s);
+    if (submissions || gpu.merged != 1 || ((float *)gpu.batch.data)[0] != 1 ||
+        ((float *)gpu.batch.data)[16] != 2) return 1;
+    s.stencil_ref++;
+    draw_rows(&gpu, vertices, 4, 1, NULL, 4, &s);
+    uint16_t expected[] = {0,1,2,3,UINT16_MAX,4,5,6,7};
+    if (submissions != 1 || restart || last_count != 9 || memcmp(expected, submitted, sizeof expected))
+        return 2;
+    flush_batch(&gpu);
+    uint32_t pixel = 0;
+    VkrRawRange range = {&pixel, 4};
+    VkrRawInput input = {.kind = 2, .stride = 4};
+    s.raw = &input;
+    s.raw_nin = s.raw_nranges = 1;
+    s.raw_ranges = &range;
+    indices[3] = 1023;
+    for (unsigned j = 0; j < 63; ++j) {
+        pixel = 42 + j;
+        if (!draw_rows(&gpu, NULL, 0, 1, NULL, 4, &s)) return 3;
+    }
+    for (unsigned j = 0; j < 63; ++j) {
+        unsigned index = gpu.batch.indices[5*j + 3];
+        unsigned offset = ((uint32_t *)gpu.batch.data)[(index >> 10) * 8];
+        if ((index & 1023) != 1023 || index == UINT16_MAX || offset >= sizeof gpu.cpu ||
+            *(uint32_t *)(gpu.cpu + offset) != 42 + j) return 4;
+    }
+    draw_rows(&gpu, NULL, 0, 1, NULL, 4, &s);
+    if (submissions != 3 || last_count != 314 || last_slots != 1) return 5;
+    indices[3] = 1024;
+    draw_rows(&gpu, NULL, 0, 1, NULL, 4, &s);
+    if (submissions != 5 || last_slots || submitted[3] != 1024 || gpu.batch.count) return 6;
+    uint16_t packed[17] = {0};
+    for (unsigned i = 0; i < 17; i++) {
+        packed[i] = 1024;
+        if (small_rows(packed, 17)) return 7;
+        packed[i] = 1023;
+    }
+    if (!small_rows(packed, 17)) return 8;
+    /* The fixed vertex path supplies 32-bit triangle indices. */
+    VkrVertex quad[4] = {0};
+    VkrDrawState fixed = {.topology = VKR_TOPO_TRIANGLES};
+    uint32_t triangles[] = {0, 1, 2, 2, 1, 3};
+    for (unsigned i = 0; i < 2; ++i)
+        draw_rows(&gpu, quad, 4, 0, triangles, 6, &fixed);
+    flush_batch(&gpu);
+    if (submissions != 6 || last_count != 12 || last_slots || restart) return 9;
+    for (unsigned i = 0; i < 12; i++)
+        if (submitted[i] != triangles[i % 6] + 4*(i / 6)) return 10;
+    gpu.batching = false;
+    draw_rows(&gpu, NULL, 0, 1, NULL, 17, &(VkrDrawState){
+        .topology = VKR_TOPO_STRIP, .indices16 = packed, .raw = &input, .raw_nin = 1});
+    if (submissions != 7 || gpu.batch.count || last_slots || last_count != 17) return 11;
     return 0;
 }
 
@@ -537,6 +615,7 @@ void _start(void)
     check(test_stream(), 5);
     check(test_memory(), 6);
     check(test_terrain(), 7);
+    check(test_batch(), 10);
 #ifdef TEST_SDK
     r = w = 0;
     check(sdk_scalars(), 8);

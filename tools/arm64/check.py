@@ -61,6 +61,11 @@ def local_sources():
     yield extract(src, "extern void sub_001E8C40_gen", "#if defined(__GNUC__)")
     renderer = (ROOT / "src/deko/renderer.c").read_text()
     yield extract(renderer, "static inline void stream_upload(", "\n}") + "\n}"
+    yield '#include "vk/vkr.h"\n#include <stdbool.h>'
+    yield extract(renderer, "/* Own the data until submission.", "static void flush_batch(")
+    yield '#include "batch_fixture.h"'
+    yield extract(renderer, "static bool prepare_raw(", "static int draw(")
+    yield extract(renderer, "static void flush_batch(VkrContext *c)\n{", "int vkr_draw(")
     fetch = (KERNEL / "nv2a_pb_exec.c").read_text()
     yield "#define NV2A_VSH_INPUTS 16"
     yield extract(fetch, "enum { FOP_IMM", "static void fetch_plan_build")
@@ -86,7 +91,7 @@ def main():
             DK / "devkitA64/bin/aarch64-none-elf-gcc", "-O3", "-fno-strict-aliasing",
             "-fwrapv", "-ffp-contract=off", "-fno-math-errno", "-D__SWITCH__",
             "-DXBOX_GUEST_REGS=1", "-include", KERNEL / "xbox_guest_regs.h",
-            "-Isrc", "-Isrc/recomp", f"-I{KERNEL}", f"-I{DK}/libnx/include", f"-I{folder}",
+            "-Isrc", "-Isrc/recomp", "-Itools/arm64", f"-I{KERNEL}", f"-I{DK}/libnx/include", f"-I{folder}",
             "-ffunction-sections", "-fdata-sections", "-nostartfiles", "-static",
             "-Wl,--gc-sections,-Ttext=0x400000,-e,_start", "tools/arm64/check.c", *extra,
             "-o", binary, "-lm", "-lc", "-lnosys"
