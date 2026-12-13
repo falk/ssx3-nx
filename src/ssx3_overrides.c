@@ -4832,9 +4832,9 @@ void sub_002320A0(void)
 /* A packed declaration has sixteen entries at offset 19. Terrain uses
  * three or four streams. Gather four 32-bit addresses and strides in
  * parallel by expanding the stream IDs into byte indices for TBL. */
-int ssx_bind_stream(uint32_t sp, uint32_t *out_eax, uint32_t *out_ecx, uint32_t *out_edx)
+static int bind_arrays(uint32_t layout, uint32_t n, uint32_t src,
+                       uint32_t *offsets, uint32_t *formats)
 {
-    uint32_t layout = MEM32(sp + 4), n = MEM32(sp + 8), src = MEM32(sp + 12);
     uint32_t dev = MEM32(0x24b0d8);
     if (!layout || n < 1 || n > 4 || !race_ram(layout, 0x113) ||
         !race_ram(src, 12*n) || !race_ram(dev, 0xb28)) return 0;
@@ -4877,24 +4877,158 @@ int ssx_bind_stream(uint32_t sp, uint32_t *out_eax, uint32_t *out_ecx, uint32_t 
     ST32(dev + 0xaf0, layout);
     ST32(dev + 0xaf4, n);
     memmove(race_ptr(dev + 0xaf8), stream, 12*n);
-    ST32(sp + 8, put);
-    uint32_t *cmd = (uint32_t *)race_ptr(put);
-    cmd[0] = 0x401720;
-    cmd[17] = 0x401760;
     for (int i = 0; i < 4; ++i) {
         uint32x4_t ids = fields[i].val[0] * 0x04040404u + 0x03020100u;
         uint8x16_t sel = vreinterpretq_u8_u32(ids);
         uint8x16_t addr = vqtbl1q_u8(vreinterpretq_u8_u32(base), sel);
         uint8x16_t fmt = vqtbl1q_u8(vreinterpretq_u8_u32(stride), sel);
-        vst1q_u32(cmd + 1 + i*4, vreinterpretq_u32_u8(addr) + fields[i].val[1]);
-        vst1q_u32(cmd + 18 + i*4, vreinterpretq_u32_u8(fmt) + fields[i].val[2]);
+        vst1q_u32(offsets + i*4, vreinterpretq_u32_u8(addr) + fields[i].val[1]);
+        vst1q_u32(formats + i*4, vreinterpretq_u32_u8(fmt) + fields[i].val[2]);
     }
+    return 1;
+}
+
+int ssx_bind_stream(uint32_t sp, uint32_t *out_eax, uint32_t *out_ecx, uint32_t *out_edx)
+{
+    uint32_t layout = MEM32(sp + 4), n = MEM32(sp + 8), src = MEM32(sp + 12);
+    uint32_t dev = MEM32(0x24b0d8);
+    if (!race_ram(dev, 8)) return 0;
+    uint32_t put = MEM32(dev);
+    if (!race_ram(put, 136)) return 0;
+    uint32_t *cmd = (uint32_t *)race_ptr(put);
+    if (!bind_arrays(layout, n, src, cmd + 1, cmd + 18)) return 0;
+    ST32(sp + 8, put);
+    cmd[0] = 0x401720;
+    cmd[17] = 0x401760;
     *out_edx = cmd[33];
     *out_ecx = 0;
     *out_eax = put + 136;
     ST32(dev, put + 136);
     return 1;
 }
+
+#ifdef SSX3_TERRAIN
+#include "ssx_terrain.h"
+
+/* PAL 236CF0, pixel shader path. Resolve texture-dependent stages just
+ * as the dirty-state flush would after SetTexture(1, NULL). */
+static uint32_t terrain_program(uint32_t dev)
+{
+    uint32_t program = MEM32(dev + 0x78c);
+    if (!MEM32(dev + 0x788)) return program;
+    uint32_t result = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        uint32_t key = MEM32(dev + 12 + i*4), op = (program >> (5*i)) & 31;
+        if ((int32_t)key < 0 && op != 4 && op != 5 && op != 10 && op != 17)
+            op = 0;
+        else if (op >= 1 && op <= 3)
+            op = (key & 4) ? 3 : ((key & 0x40000000) || (key & 0xf0) == 0x30) ? 2 : 1;
+        else if (op == 13 || op == 14)
+            op = 13 + !!(key & 4);
+        result |= op << (5*i);
+    }
+    return result;
+}
+
+/* 1F97F2 through 1F9AF7. The caller has selected the streams. At the
+ * join only the owner, patch, stack and MMX values are still live. */
+int ssx_patch_draw(uint32_t patch, uint32_t owner, uint32_t sp, uint32_t second, void *mm)
+{
+    uint32_t dev = MEM32(0x24b0d8), dirty = MEM32(0x24ac38);
+    if (dev != 0x24b0e0 || !race_ram(patch, 0x108) || !race_ram(owner, 0x78c0) ||
+        !race_ram(sp, 52) || MEM32(patch + 0x60) != 0x3f800000 ||
+        (int32_t)MEM32(patch + 0x50) < 0) return 0;
+
+    /* Only the texture and stage-program bits may need flushing. With a
+     * pixel shader bound, 23DCA0 returns immediately. No pending kick. */
+    uint32_t flags = MEM32(dev + 8);
+    if ((dirty & 0x3fffb78f) || (flags & 0x1000) || !MEM32(dev + 0x780)) return 0;
+
+    uint32_t table = MEM32(patch + 0x64), row = MEM32(patch + 0x5c);
+    if (!race_ram(table, 36) || row > 65535) return 0;
+    uint32_t list = MEM32(table + 32);
+    if (!race_ram(list, row*4 + 4)) return 0;
+    uint32_t item = MEM32(list + 4*row);
+    if (!race_ram(item, 8)) return 0;
+    uint32_t index = MEM32(item + 4), map = MEM32(patch + 0x68), slot = MEM16(item);
+    if (slot >= 32768 || !race_ram(map, slot*4 + 4) || !race_ram(index, 4)) return 0;
+    uint32_t ids = MEM32(map + slot*4);
+    if (!race_ram(ids, 4)) return 0;
+
+    /* One swizzled texture, stage one disabled. Leave final releases and
+     * the initial texture enable to the normal path. */
+    uint32_t pair = MEM32(ids), id = pair & 65535;
+    if (id > 2048 || !(pair >> 31)) return 0;
+    uint32_t entry = MEM32(owner + 0x16f4 + 4*id);
+    if (!entry || !race_ram(entry, 20)) return 0;
+    uint32_t tex = MEM32(entry + 16), old = MEM32(dev + 0xf78), other = MEM32(dev + 0xf7c);
+    if (!tex || !race_ram(tex, 20) || MEM32(tex + 16) || !old || !race_ram(old, 12) ||
+        !((MEM32(old) - 0x80000) & 0x78ffff) ||
+        (other && (!race_ram(other, 12) || !(MEM32(other) & 65535)))) return 0;
+
+    uint32_t n = MEM16(index + 2), src = index + 4, streams = MEM32(owner + 0x78bc);
+    if (!n || n > SSX_PATCH_MAX || !race_ram(src, 2*n) || !race_ram(streams, 48)) return 0;
+    uint32_t put = MEM32(dev), words = sizeof(SsxPatch)/4 + (n+1)/2;
+    uint32_t end = put + (words+1)*4;
+    if ((put & 3) || !race_ram(put, (words+1)*4) || end + 2304 >= MEM32(dev+4) ||
+        !((end & 0x7fffffff) <= (src & 0x7fffffff) ||
+          (src & 0x7fffffff) + 2*n <= (put & 0x7fffffff))) return 0;
+
+    uint32_t *cmd = (uint32_t *)race_ptr(put);
+    SsxPatch *p = (SsxPatch *)(cmd+1);
+    uint32_t offset = MEM32(patch + 0x54)*4;
+    uint32_t prev[] = {MEM32(streams+20), MEM32(streams+32), MEM32(streams+44)};
+    ST32(streams+20, second*4);
+    ST32(streams+32, offset);
+    ST32(streams+44, offset);
+    if (!bind_arrays(MEM32(patch+0x100), 4, streams, p->offsets, p->formats)) {
+        ST32(streams+20, prev[0]);
+        ST32(streams+32, prev[1]);
+        ST32(streams+44, prev[2]);
+        return 0;
+    }
+
+    ST32(old+8, MEM32(dev+44));
+    ST32(old, MEM32(old)-0x80000);
+    ST32(tex, MEM32(tex)+0x80000);
+    ST32(dev+0xf78, tex);
+    if (other) {
+        ST32(other+8, MEM32(dev+44));
+        ST32(other, MEM32(other)-0x80000);
+        ST32(dev+0xf7c, 0);
+    }
+    uint32_t fmt = MEM32(tex+12), type = fmt & 0xff00;
+    if ((fmt & 0x20f4) != MEM32(dev+12))
+        ST32(dev+12, (fmt & 0xf4) | (type >= 0x2a00 && type <= 0x3100 ? 0x40000000 : 0));
+    ST32(dev+16, 0x80000000);
+    ST32(owner+0xee8, pair);
+    ST32(0x24ac38, (dirty & 0x80000000) | 0x40000000);
+    ST32(dev+8, flags & ~0x1800u);
+    ST32(sp+48, 0x3f800000);
+    memcpy(race_ptr(0x24a300), race_ptr(sp+36), 16);
+
+    cmd[0] = 0x40000000 | (words << 18) | SSX_PATCH_METHOD;
+    p->tag_count = SSX_PATCH_TAG | n;
+    p->program = terrain_program(dev);
+    p->texture = MEM32(tex+4);
+    p->format = fmt;
+    memcpy(p->immediate, race_ptr(patch+0x70), 64);
+    memcpy(p->immediate+4, race_ptr(patch+0xc0), 64);
+    memcpy(p->indices, race_ptr(src), 2*n);
+
+    /* The original strip starts 90 words into this sequence. Mirror the
+     * last MMX load before the scalar tail, as in ssx_index_packet. */
+    unsigned pad = (0u - (put + 90*4))/4 & 7;
+    if (n >= pad*2 + 62) {
+        unsigned skip = pad ? pad-1 : 0;
+        unsigned block = ((n/2 - skip + 1) & ~15u) - 1;
+        memcpy(mm, race_ptr(src + (skip + block)*4 - 64), 64);
+    }
+    ST32(dev, end);
+    return 1;
+}
+#endif
+
 #endif
 
 void sub_00232FC0(void)

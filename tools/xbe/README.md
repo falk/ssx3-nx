@@ -250,3 +250,20 @@ unweighted byte totals, not execution times.
 - GCC 16.1 crashed on unaligned arguments. The local GCC shim constrains
   indirect targets and one cosine argument to registers. Clang compiled
   the original translation unchanged. The shared SDK was not modified.
+
+## Terrain strips
+
+The SDK build uses one private bulk method for ordinary opaque terrain
+strips in the PAL loop at 001F97F2. The record is defined in
+`src/switch/ssx_terrain.h`. The executor validates its tag, index count
+and length before consuming it. The game retains the original path for
+unsupported states, resource destruction, ring pressure and multipass
+draws. The toolkit hook comes from `patches/xboxrecomp-terrain.patch`,
+applied by `scripts/setup.sh`.
+
+Set `SSX3NX_XBE_NO_TERRAIN=1` to compare with the ordinary packets.
+Disabling native leaves or materials also disables this path, as does
+requesting a frame trace or pushbuffer survey. The ARM64 checks exercise
+strip lengths 1 through 1,000 at all eight word alignments. See
+[the Metro measurements](../../docs/profiling.md#whole-terrain-draws-on-metro-city)
+for the paired CPU results.

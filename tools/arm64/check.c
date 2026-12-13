@@ -30,6 +30,7 @@ void sub_00234B30(void) { __builtin_trap(); }
 void sub_00238140(void) { __builtin_trap(); }
 void sub_00234D50(void) { __builtin_trap(); }
 static void put(uint32_t value);
+#define SSX3_TERRAIN 1
 #include "local.h"
 
 /* In-place model transforms must call the original on overlapping inputs. */
@@ -656,6 +657,72 @@ static int test_list_limits(void)
     return 0;
 }
 
+/* One opaque terrain patch. Compare the strip's MMX tail with the
+ * ordinary index writer at every alignment, including odd counts. */
+static int test_patch(void)
+{
+    const unsigned d = 0x24b0e0, patch = 0x410000, owner = 0x420000, sp = 0x440000;
+    const unsigned streams = 0x450000, layout = 0x460000, item = 0x470000, ix = 0x480000;
+    const unsigned tex = 0x490000, vb = 0x491000, ring = 0x500000;
+    uint8_t mm[64], ref[64];
+    memset(ram+d, 0, 0x1000);
+    memset(ram+patch, 0, ring-patch);
+    ST32(0x24b0d8, d);
+    ST32(0x24ac38, 0);
+    ST32(d+4, ring+0x10000);
+    ST32(d+0x780, 1);
+    ST32(d+0x788, 1);
+    ST32(d+0x78c, 33);
+    ST32(d+0xf78, tex);
+    ST32(tex, 0x80001);
+    ST32(tex+12, 0x30);
+    ST32(owner+0x16f4, tex+64);
+    ST32(tex+80, tex);
+    ST32(owner+0x78bc, streams);
+    ST32(patch+0x60, 0x3f800000);
+    ST32(patch+0x64, item+32);
+    ST32(item+64, item+80);
+    ST32(item+80, item);
+    ST32(item+4, ix);
+    ST32(patch+0x68, item+8);
+    ST32(item+8, item+12);
+    ST32(item+12, 0xffff0000);
+    ST32(patch+0x100, layout);
+    for (unsigned i = 0; i < 4; ++i) ST32(streams+i*12, vb);
+    for (unsigned i = 0; i < 2000; ++i) ram[ix+4+i] = i*13 + (i>>8);
+    ST32(d, ring);
+    ST32(ix, 5 << 16);
+    ST32(vb, 1);
+    ST32(layout+19, 4);
+    if (ssx_patch_draw(patch, owner, sp, 4, mm) || MEM32(streams+20) || MEM32(d) != ring)
+        return 1;
+    ST32(layout+19, 0);
+    ST32(tex, 0x80000);
+    if (ssx_patch_draw(patch, owner, sp, 4, mm) || MEM32(tex) != 0x80000) return 2;
+    ST32(tex, 0x80001);
+    for (unsigned n = 1; n <= SSX_PATCH_MAX; ++n) {
+        for (unsigned pad = 0; pad < 8; ++pad) {
+            unsigned put = ring + 4*pad, a, c, e;
+            memset(mm, 0xaa, sizeof mm);
+            memset(ref, 0xaa, sizeof ref);
+            ST32(d, put);
+            ST32(ix, n << 16);
+            if (!ssx_patch_draw(patch, owner, sp, 4, mm)) return 3;
+            SsxPatch *p = (SsxPatch *)(ram+put+4);
+            unsigned words = sizeof(*p)/4 + (n+1)/2;
+            if (MEM32(d) != put + 4*(words+1) || p->program != 2 ||
+                p->tag_count != (SSX_PATCH_TAG | n) || memcmp(p->indices, ram+ix+4, 2*n) ||
+                MEM32(tex) != 0x80001 || MEM32(vb) != 0x200001) return 4;
+            ST32(d, put + 88*4);
+            ST32(sp+4, 6);
+            ST32(sp+8, n);
+            ST32(sp+12, ix+4);
+            if (!ssx_index_packet(sp, &a, &c, &e, ref) || memcmp(mm, ref, 64)) return 5;
+        }
+    }
+    return 0;
+}
+
 static void check(int result, unsigned group)
 {
     if (!result)
@@ -679,6 +746,7 @@ void _start(void)
     check(test_memory(), 6);
     check(test_terrain(), 7);
     check(test_batch(), 10);
+    check(test_patch(), 14);
 #ifdef TEST_SDK
     r = w = 0;
 #ifdef TEST_MATERIAL

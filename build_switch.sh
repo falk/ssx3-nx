@@ -72,6 +72,11 @@ grep -q "Nv2aRowIndex" "$TK/src/kernel/nv2a_backend.h" ||
 grep -q "nv2a_exec_vertex_raw" "$TK/src/kernel/nv2a_vsh_interp.h" ||
     { echo "Run TK=\"$TK\" bash scripts/setup.sh to update the Switch toolkit."; exit 1; }
 
+if [[ ${SSX3NX_XBE:-0} == 1 ]] && ! grep -q ssx_exec_patch "$TK/src/kernel/nv2a_pb_exec.c"; then
+    echo "Run TK=\"$TK\" bash scripts/setup.sh to update the Switch toolkit."
+    exit 1
+fi
+
 NVK_SDK="${NVK_SDK:-}"
 if [ "$ON_WINDOWS" = 1 ] && [ -n "$NVK_SDK" ]; then
     NVK_SDK="$(cygpath -u "$NVK_SDK")"

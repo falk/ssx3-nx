@@ -136,7 +136,7 @@ def main():
             DK / "devkitA64/bin/aarch64-none-elf-gcc", "-O3", "-fno-strict-aliasing",
             "-fwrapv", "-ffp-contract=off", "-fno-math-errno", "-D__SWITCH__",
             "-DXBOX_GUEST_REGS=1", "-include", KERNEL / "xbox_guest_regs.h",
-            "-Isrc", "-Isrc/recomp", "-Itools/arm64", f"-I{KERNEL}", f"-I{DK}/libnx/include", f"-I{folder}",
+            "-Isrc", "-Isrc/switch", "-Isrc/recomp", "-Itools/arm64", f"-I{KERNEL}", f"-I{DK}/libnx/include", f"-I{folder}",
             "-ffunction-sections", "-fdata-sections", "-nostartfiles", "-static",
             "-Wl,--gc-sections,-Ttext=0x400000,-e,_start", "tools/arm64/check.c", *extra,
             "-o", binary, "-lm", "-lc", "-lnosys"

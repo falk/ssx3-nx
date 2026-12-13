@@ -235,3 +235,59 @@ averages was 15.1 ms, leaving 1.6 ms at 60 FPS by that measure. GPU scene
 time averaged 7.10 ms and peaked at 11.89 ms. The route averaged 776
 incoming draws and 498 submitted draws per frame, so the earlier 453-draw
 run is unsuitable as a direct timing baseline.
+
+## Whole terrain draws on Metro-City
+
+Ghidra's PAL 001F95F0 has a common four-stream path that binds a swizzled
+texture, disables stage one and draws a single opaque strip. Its state
+flush (002381C0 → 00238140) can call 0023DCA0 and 00236CF0. With a pixel
+shader bound the first returns immediately. The second selects a stage
+program from the shader and texture keys. The shortcut covers this case
+only. Fading patches can draw twice, with blend changes between passes.
+
+The game now puts one owned record in the ring for an eligible strip.
+The bulk handler consumes that record in order, applies the state and
+calls the existing primitive renderer. The record carries copies of the
+indices and immediate values. Guest buffer references and timestamps
+still change on the game thread. The executor receives the same draws
+and the downstream renderer can still merge them.
+
+A temporary verification build saved the candidate state, restored the
+inputs and ran the original code on the same patch. It checked the
+attributes, stream offsets and formats, texture and stage commands,
+constant, indices, MMX tail and tracked resource changes. The first
+510,000 eligible patches had zero mismatches. This checked the producer
+before moving the record into the existing bulk handler. It did not
+compare rendered pixels.
+
+### Paired results
+
+Both tests used the Switch Lite and the SDK build based on `74b1d7f`.
+A temporary frame ID in the ring matched the game render to the EXEC
+flip. A was the ordinary packet path and B used one record. After 124
+warmup renders, both races had 831 complete randomized ABBA or BAAB
+groups. The builds collected thread ticks and elapsed render time in
+memory and logged them after the measured frames. EXEC time spans flips
+and includes other commands. The two CPU columns overlap.
+
+| Path and sample | Groups | Bypassed strips per B frame | Game render CPU A → B | EXEC CPU A → B | Elapsed render A → B |
+|---|---:|---:|---:|---:|---:|
+| Prototype with scanner hook | 831 | 379 | 9.062 → 8.751 | 13.378 → 12.617 | 9.253 → 8.957 |
+| Retained bulk handler | 831 | 292 | 7.524 → 7.293 | 11.341 → 10.790 | 7.605 → 7.374 |
+| Bulk handler, ≥300 bypassed strips | 456 | 422 | 9.411 → 9.080 | 13.495 → 12.706 | 9.520 → 9.180 |
+
+Times are milliseconds per frame. Compare A and B within each row.
+Routes differed between runs. On the retained path game CPU savings
+were 0.254 ms in ABBA order and 0.205 ms in BAAB order. EXEC savings
+were 0.691 and 0.395 ms respectively. Both orders improved, though
+the magnitude on EXEC depends on frame order. Only 16 groups in that
+race averaged at least 11 ms of elapsed render time. The 300-strip
+row selects by bypass volume, independent of total frame draw count.
+
+The standard build averaged 60.000 FPS across 4,020 intervals. The
+591 intervals in windows averaging at least 900 draws ran at 60.004 FPS
+with p99 21.846 ms. The longest interval in the race was 24.813 ms.
+The p90 of one-second update plus render averages was 13.7 ms, leaving
+3.0 ms by that measure. GPU scene time peaked at 11.64 ms. This route
+averaged 578 incoming draws per frame versus 776 in the earlier run, so
+the change in headroom cannot be attributed to the bypass alone.

@@ -67,6 +67,10 @@ if ! grep -q 'nv2a_exec_vertex_raw' "$TK/src/kernel/nv2a_vsh_interp.h"; then
     echo "Applied the display-locked game clock, raw vertex inputs and executor speed-ups."
 fi
 
+if ! grep -q ssx_exec_patch "$TK/src/kernel/nv2a_pb_exec.c"; then
+    git -C "$TK" apply "$HERE/patches/xboxrecomp-terrain.patch"
+fi
+
 # Windows (MSYS2): the UCRT64 Python with pacman's capstone does the work
 # (build_switch.sh passes it to regen.sh as PY), no venv.
 case "$(uname -s)" in MINGW*|MSYS*) PY="${PY:-${MINGW_PREFIX:-/ucrt64}/bin/python.exe}" ;; esac

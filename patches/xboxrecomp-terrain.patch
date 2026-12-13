@@ -1,0 +1,23 @@
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -5040,6 +5040,9 @@
+  * 1020 MHz. Returns the words consumed (to the end of the method's range
+  * for incrementing constants / instructions), 0 if `method` is not one of
+  * these (the caller then goes word by word). */
++#ifdef SSX3_TERRAIN
++#include "ssx_terrain_exec.h"
++#endif
+ uint32_t nv2a_pb_exec_bulk(uint32_t subch, uint32_t method, int noninc,
+                            const uint32_t *w, uint32_t n)
+ {
+@@ -5047,6 +5050,10 @@
+     if (subch != 0 || !s_exec_inited || !n)
+         return 0;
+ #if defined(__SWITCH__) && defined(__aarch64__)
++#ifdef SSX3_TERRAIN
++    if (noninc && method == SSX_PATCH_METHOD)
++        return ssx_exec_patch(w, n);
++#endif
+     if (!noninc && s_ftrace != 2 && !(method & 3u)) {
+         /* Four incrementing words set one immediate attribute. Slot
+          * zero can emit a vertex, so leave it to imm_vertex_method. */

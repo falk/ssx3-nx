@@ -79,6 +79,15 @@ for f in [gen/'x86_recomp_shared.h', *gen.glob('*.cpp')]:
             text = text.replace('#include "memory.h"\n', '#include "memory.h"\n'
                                 'extern "C" int ssx_terrain(uint32_t, uint32_t, uint32_t, '
                                 'uint32_t*, uint32_t*, uint32_t*, uint32_t*);\n', 1)
+            # The opaque path rejoins at the next patch. EAX/ECX/EDX and
+            # the condition flags are dead there. ESI and EDI stay live.
+            if text.count('loc_001F9AF8:') != 1 or text.count('loc_001F97F2:') != 1:
+                raise ValueError('Unexpected terrain loop')
+            text = ('extern bool ssx_native_terrain;\n'
+                    'extern "C" int ssx_patch_draw(unsigned, unsigned, unsigned, unsigned, void*);\n'
+                    + text.replace('loc_001F97F2:', 'loc_001F97F2:\n'
+                                   '\tif (ssx_native_terrain && !ctx.df && ssx_patch_draw('
+                                   'x86_esi, x86_edi, x86_esp, x86_eax, ctx.mm)) goto loc_001F9AF8;'))
         # Mark backward branches within each function. The platform holds
         # the guest CPU lock until a kernel wait or a loop yield.
         def loops(match):

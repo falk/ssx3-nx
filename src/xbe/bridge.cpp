@@ -82,6 +82,7 @@ static void host_call(X86Context& c, Host fn) {
 // A strong definition wins over the SDK's weak function alias at every call.
 // The C implementation can still call its original through the _gen adapter.
 static bool native_material;
+bool ssx_native_terrain;
 #define SSX_NATIVE(addr, name)                                                                               \
     extern "C" void name();                                                                                  \
     X86_EXTERN_FUNC(__imp__xbe_sub_##addr);                                                                  \
@@ -139,6 +140,8 @@ static X86Func** make_dispatch() {
     native_leaves = !(setting && *setting == '0') && !getenv("SSX3NX_XBE_NO_LEAVES");
     const char* material = getenv("SSX3NX_NATIVE_MATERIAL");
     native_material = !material || *material != '0';
+    ssx_native_terrain = native_material && native_leaves && !getenv("RECOMP_FRAME_TRACE") &&
+                         !getenv("RECOMP_PB_SURVEY") && !getenv("SSX3NX_XBE_NO_TERRAIN");
     const uint32_t count = X86CodeEnd - X86CodeBase;
     auto table = static_cast<X86Func**>(calloc(count, sizeof(X86Func*)));
     if (!table)
