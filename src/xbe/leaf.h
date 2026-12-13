@@ -15,7 +15,23 @@ static inline float* ssx_floats(uint32_t a) {
     return reinterpret_cast<float*>(ssx_ptr(a));
 }
 
+// Share the packet builders with the C port. They validate the entire
+// operation before writing and only need the volatile output registers.
+extern "C" int ssx_bind_stream(uint32_t, uint32_t*, uint32_t*, uint32_t*);
+extern "C" int ssx_index_packet(uint32_t, uint32_t*, uint32_t*, uint32_t*, void*);
+
 template <uint32_t pc> static inline bool ssx_leaf(X86Context& c) {
+    if constexpr (pc == 0x232fc0 || pc == 0x231470) {
+        if (!native_leaves || c.df || !ssx_ram(c.esp, 16))
+            return false;
+        if constexpr (pc == 0x232fc0) {
+            if (!ssx_bind_stream(c.esp, &c.eax, &c.ecx, &c.edx))
+                return false;
+        } else if (!ssx_index_packet(c.esp, &c.eax, &c.ecx, &c.edx, c.mm))
+            return false;
+        c.esp += 16;
+        return true;
+    }
     if constexpr (pc == 0x149a80 || pc == 0x1e7be0) {
         if (!native_leaves || !ssx_ram(c.esp, 16))
             return false;

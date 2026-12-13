@@ -26,6 +26,11 @@ for f in sorted(legacy.glob('recomp_[0-9]*.c')):
     for m in re.finditer(r'^void (\w+)\(void\)\n\{.*?^\}', f.read_text(), re.M | re.S):
         name = m[1]
         originals.add(name)
+        if name == 'sub_001F95F0' and 0x1F95F0 not in special:
+            # prepare.py inserts this guard directly into the SDK translation.
+            if m[0].count('gen_guards:') != 1 or 'ssx3_TerrainAttributes' not in m[0]:
+                raise ValueError('Unexpected terrain guards')
+            continue
         if 'gen_guards:' in m[0] or (name.startswith('sub_') and int(name[4:12],16) in special):
             kept.append(m[0])
             originals.remove(name)

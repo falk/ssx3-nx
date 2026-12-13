@@ -62,7 +62,7 @@ static void run_sdk(unsigned pc)
     sdk_draw_math(pc, regs, &g_mm0);
     /* Legacy fixtures record the published callee frame. The SDK test
      * independently checks that the caller's EBP survived. */
-    if (pc == 0x149a80 || pc == 0x1e7be0)
+    if (pc == 0x149a80 || pc == 0x1e7be0 || pc == 0x231470)
         g_ebp = g_seh_ebp = g_esp - 4;
     g_esp = regs[0]; g_eax = regs[1]; g_ecx = regs[2]; g_edx = regs[3];
 }
@@ -294,6 +294,7 @@ static void run_draw(fn func, struct outcome_draw *record, unsigned k, unsigned 
     }
 #ifdef TEST_SDK
     if (func == native_draw[1]) run_sdk(0x232150);
+    else if (func == native_draw[2]) run_sdk(0x232fc0);
     else if (func == native_draw[4]) run_sdk(0x2320a0);
     else
 #endif
@@ -386,7 +387,11 @@ static int test_indices(void)
                 if (!mode)
                     ref_sub_00231470();
                 else
+#ifdef TEST_SDK
+                    run_sdk(0x231470);
+#else
                     sub_00231470();
+#endif
                 uint32_t r[32] = {g_eax,           g_edx,           g_ecx,          g_esp,
                                   g_ebp,           g_seh_ebp,       g_ebx,          g_esi,
                                   g_edi,           MEM32(dev),      MEM32(dev + 8), MEM32(0x24ac38),
@@ -533,7 +538,9 @@ void _start(void)
     check(test_memory(), 6);
     check(test_terrain(), 7);
 #ifdef TEST_SDK
+    r = w = 0;
     check(sdk_scalars(), 8);
+    check(r != 3 || w != 3, 9);
 #endif
     __asm__ volatile("mov w0, #0; mov x8, #93; svc #0" ::: "x0", "x8", "memory");
 }

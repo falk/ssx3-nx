@@ -20,35 +20,42 @@ template<class T> struct __attribute__((packed, may_alias)) SsxWord { T value; }
 template<class T> struct SsxMemory {
     uint32_t a;
     operator T() const {
-        T v;
-        if (__builtin_expect(a >= 0xfd000000u && a < 0xff000000u, 0)) {
-            if constexpr (sizeof(T) > 4) {
-                uint32_t parts[] = {SsxMemory<uint32_t>{a}, SsxMemory<uint32_t>{a+4}};
-                __builtin_memcpy(&v, parts, sizeof v);
-            } else {
-                using U = std::conditional_t<sizeof(T)==1,uint8_t,std::conditional_t<sizeof(T)==2,uint16_t,uint32_t>>;
-                U bits = a >= 0xfe800000u ? xbox_mmio_read(a, sizeof(T)) :
-                    __atomic_load_n(reinterpret_cast<U*>(ssx_ptr(a)), __ATOMIC_ACQUIRE);
-                __builtin_memcpy(&v, &bits, sizeof v);
-            }
-        } else v = reinterpret_cast<volatile SsxWord<T>*>(ssx_ptr(a))->value;
-        return v;
+        if (__builtin_expect(a >= 0xfd000000u && a < 0xff000000u, 0))
+            return device_load(a);
+        return reinterpret_cast<volatile SsxWord<T>*>(ssx_ptr(a))->value;
     }
     void operator=(T v) const {
-        if (__builtin_expect(a >= 0xfd000000u && a < 0xff000000u, 0)) {
-            if constexpr (sizeof(T) > 4) {
-                uint32_t parts[2];
-                __builtin_memcpy(parts, &v, sizeof v);
-                SsxMemory<uint32_t>{a} = parts[0];
-                SsxMemory<uint32_t>{a+4} = parts[1];
-            } else {
-                using U = std::conditional_t<sizeof(T)==1,uint8_t,std::conditional_t<sizeof(T)==2,uint16_t,uint32_t>>;
-                U bits;
-                __builtin_memcpy(&bits, &v, sizeof v);
-                if (a >= 0xfe800000u) xbox_mmio_write(a, bits, sizeof(T));
-                else __atomic_store_n(reinterpret_cast<U*>(ssx_ptr(a)), bits, __ATOMIC_RELEASE);
-            }
-        } else reinterpret_cast<volatile SsxWord<T>*>(ssx_ptr(a))->value = v;
+        if (__builtin_expect(a >= 0xfd000000u && a < 0xff000000u, 0))
+            return device_store(a, v);
+        reinterpret_cast<volatile SsxWord<T>*>(ssx_ptr(a))->value = v;
+    }
+    // Keep device ordering and split accesses out of hot translated blocks.
+    static __attribute__((cold, noinline)) T device_load(uint32_t a) {
+        T v;
+        if constexpr (sizeof(T) > 4) {
+            uint32_t parts[] = {SsxMemory<uint32_t>{a}, SsxMemory<uint32_t>{a+4}};
+            __builtin_memcpy(&v, parts, sizeof v);
+        } else {
+            using U = std::conditional_t<sizeof(T)==1,uint8_t,std::conditional_t<sizeof(T)==2,uint16_t,uint32_t>>;
+            U bits = a >= 0xfe800000u ? xbox_mmio_read(a, sizeof(T)) :
+                __atomic_load_n(reinterpret_cast<U*>(ssx_ptr(a)), __ATOMIC_ACQUIRE);
+            __builtin_memcpy(&v, &bits, sizeof v);
+        }
+        return v;
+    }
+    static __attribute__((cold, noinline)) void device_store(uint32_t a, T v) {
+        if constexpr (sizeof(T) > 4) {
+            uint32_t parts[2];
+            __builtin_memcpy(parts, &v, sizeof v);
+            SsxMemory<uint32_t>{a} = parts[0];
+            SsxMemory<uint32_t>{a+4} = parts[1];
+        } else {
+            using U = std::conditional_t<sizeof(T)==1,uint8_t,std::conditional_t<sizeof(T)==2,uint16_t,uint32_t>>;
+            U bits;
+            __builtin_memcpy(&bits, &v, sizeof v);
+            if (a >= 0xfe800000u) xbox_mmio_write(a, bits, sizeof(T));
+            else __atomic_store_n(reinterpret_cast<U*>(ssx_ptr(a)), bits, __ATOMIC_RELEASE);
+        }
     }
     void operator=(const SsxMemory& rhs) const { *this = T(rhs); }
 };
@@ -107,12 +114,16 @@ static inline uint32_t ssx_stack_load(uint8_t* ram, uint32_t sp) {
     return X86_MEM32(sp);
 }
 
-static inline void ssx_push(uint8_t* ram, uint32_t& sp, uint32_t value) {
-    sp -= 4;
+static inline void ssx_stack_store(uint8_t* ram, uint32_t sp, uint32_t value) {
     if (__builtin_expect(sp <= 0x03fffffc, 1))
         reinterpret_cast<volatile SsxWord<uint32_t>*>(ram + sp)->value = value;
     else
         X86_MEM32(sp) = value;
+}
+
+static inline void ssx_push(uint8_t* ram, uint32_t& sp, uint32_t value) {
+    sp -= 4;
+    ssx_stack_store(ram, sp, value);
 }
 
 #undef X86_PUSHL

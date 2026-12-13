@@ -4711,16 +4711,17 @@ extern void sub_002320A0_gen(void);
 /* sub_001F95F0, 0x1F97F2 through 0x1F992B. Keep the eight original
  * packets and PUT position, but write them with one capacity check.
  * The incoming eax is the second stream's vertex index. */
-int ssx3_TerrainAttributes(uint32_t *frame)
+int ssx_terrain(uint32_t patch, uint32_t owner, uint32_t sp, uint32_t *frame,
+                uint32_t *out_eax, uint32_t *out_ecx, uint32_t *out_edx)
 {
-    uint32_t patch = g_esi, owner = g_edi, dev = MEM32(0x24b0d8);
+    uint32_t dev = MEM32(0x24b0d8);
     if (!native_render_on() || !race_ram(patch, 0x100) || !race_ram(owner, 0x78c0) ||
-        !race_ram(dev, 8) || !race_ram(g_esp - 28, 28)) return 0;
+        !race_ram(dev, 8) || !race_ram(sp - 28, 28)) return 0;
     uint32_t streams = MEM32(owner + 0x78bc), put = MEM32(dev);
     if (!race_ram(streams, 48) || !race_ram(put, 160) || put + 160 > MEM32(dev + 4))
         return 0;
 
-    ST32(streams + 0x14, g_eax * 4);
+    ST32(streams + 0x14, (*out_eax) * 4);
     uint32_t offset = MEM32(patch + 0x54) * 4;
     ST32(streams + 0x20, offset);
     ST32(streams + 0x2c, offset);
@@ -4735,15 +4736,25 @@ int ssx3_TerrainAttributes(uint32_t *frame)
     }
     /* Reproduce the final call's scratch stack and live registers.
      * The caller's ebp is local to the translated function. */
-    ST32(g_esp - 28, patch);
-    ST32(g_esp - 24, 0x001f992c);
-    ST32(g_esp - 20, 15);
-    vst1q_u32((uint32_t *)race_ptr(g_esp - 16), last);
+    ST32(sp - 28, patch);
+    ST32(sp - 24, 0x001f992c);
+    ST32(sp - 20, 15);
+    vst1q_u32((uint32_t *)race_ptr(sp - 16), last);
     *frame = last[0];
-    g_ecx = last[2];
-    g_edx = last[3];
-    g_eax = put + 160;
-    ST32(dev, g_eax);
+    *out_ecx = last[2];
+    *out_edx = last[3];
+    *out_eax = put + 160;
+    ST32(dev, *out_eax);
+    return 1;
+}
+
+int ssx3_TerrainAttributes(uint32_t *frame)
+{
+    uint32_t a = g_eax, c, d;
+    if (!ssx_terrain(g_esi, g_edi, g_esp, frame, &a, &c, &d)) return 0;
+    g_eax = a;
+    g_ecx = c;
+    g_edx = d;
     return 1;
 }
 #endif
@@ -4800,11 +4811,11 @@ void sub_002320A0(void)
 /* A packed declaration has sixteen entries at offset 19. Terrain uses
  * three or four streams. Gather four 32-bit addresses and strides in
  * parallel by expanding the stream IDs into byte indices for TBL. */
-static int race_bind_stream(void)
+int ssx_bind_stream(uint32_t sp, uint32_t *out_eax, uint32_t *out_ecx, uint32_t *out_edx)
 {
-    uint32_t sp = g_esp, layout = MEM32(sp + 4), n = MEM32(sp + 8), src = MEM32(sp + 12);
+    uint32_t layout = MEM32(sp + 4), n = MEM32(sp + 8), src = MEM32(sp + 12);
     uint32_t dev = MEM32(0x24b0d8);
-    if (!layout || n < 1 || n > 4 || g_df || !race_ram(layout, 0x113) ||
+    if (!layout || n < 1 || n > 4 || !race_ram(layout, 0x113) ||
         !race_ram(src, 12*n) || !race_ram(dev, 0xb28)) return 0;
     uint32_t put = MEM32(dev), current = MEM32(dev + 0xaf4);
     if (current > 4 || put >= MEM32(dev + 4) || !race_ram(put, 136)) return 0;
@@ -4857,11 +4868,10 @@ static int race_bind_stream(void)
         vst1q_u32(cmd + 1 + i*4, vreinterpretq_u32_u8(addr) + fields[i].val[1]);
         vst1q_u32(cmd + 18 + i*4, vreinterpretq_u32_u8(fmt) + fields[i].val[2]);
     }
-    g_edx = cmd[33];
-    g_ecx = 0;
-    g_eax = put + 136;
-    ST32(dev, g_eax);
-    g_esp = sp + 16;
+    *out_edx = cmd[33];
+    *out_ecx = 0;
+    *out_eax = put + 136;
+    ST32(dev, put + 136);
     return 1;
 }
 #endif
@@ -4869,7 +4879,14 @@ static int race_bind_stream(void)
 void sub_00232FC0(void)
 {
 #ifdef SSX3_ARM_MATH
-    if (native_render_on() && race_bind_stream()) return;
+    uint32_t out_eax, out_ecx, out_edx;
+    if (native_render_on() && !g_df && ssx_bind_stream(g_esp, &out_eax, &out_ecx, &out_edx)) {
+        g_eax = out_eax;
+        g_ecx = out_ecx;
+        g_edx = out_edx;
+        g_esp += 16;
+        return;
+    }
 #endif
     sub_00232FC0_gen();
 }
@@ -4881,11 +4898,11 @@ extern void sub_00231470_gen(void);
  * packet boundaries and final scalar index intact. A dirty state
  * update, space reservation that would wrap, or a pending kick needs
  * the full guest path, so check all three before writing anything. */
-static int race_index_packet(void)
+int ssx_index_packet(uint32_t sp, uint32_t *out_eax, uint32_t *out_ecx, uint32_t *out_edx, void *mm)
 {
-    uint32_t sp = g_esp, n = MEM32(sp + 8), src = MEM32(sp + 12);
+    uint32_t n = MEM32(sp + 8), src = MEM32(sp + 12);
     uint32_t dev = MEM32(0x24b0d8), state = MEM32(0x24ac38);
-    if (!native_render_on() || g_df || n > 8192 || !race_ram(src, 2*n) ||
+    if (n > 8192 || !race_ram(src, 2*n) ||
         !race_ram(dev, 0x24) || (state & 0x3fffff8f)) return 0;
     if (!(state & 0x40000000) &&
         ((state & 0x40) || MEM32(dev + 28) != MEM32(dev + 32))) return 0;
@@ -4928,7 +4945,8 @@ static int race_index_packet(void)
             n -= 2 * words;
             words = 511;
         } while (n >= 1022);
-        ssx3_set_mmx(in - 64);
+        if (mm) memcpy(mm, in - 64, 64);
+        else ssx3_set_mmx(in - 64);
     }
     ST32(sp + 4, put);
     ST32(sp + 8, n / 2);
@@ -4943,13 +4961,11 @@ static int race_index_packet(void)
     }
     *cmd++ = 0x417fc;
     *cmd = 0;
-    g_eax = flags | 0x800;
-    g_edx = flags & ~0x1800u;
-    g_ecx = dev;
+    *out_eax = flags | 0x800;
+    *out_edx = flags & ~0x1800u;
+    *out_ecx = dev;
     ST32(dev, put + (n / 2) * 4 + 12);
-    ST32(dev + 8, g_edx);
-    g_ebp = g_seh_ebp = sp - 4;
-    g_esp = sp + 16;
+    ST32(dev + 8, flags & ~0x1800u);
     return 1;
 }
 #endif
@@ -4957,7 +4973,15 @@ static int race_index_packet(void)
 void sub_00231470(void)
 {
 #ifdef SSX3_ARM_MATH
-    if (race_index_packet()) return;
+    uint32_t out_eax, out_ecx, out_edx;
+    if (native_render_on() && !g_df && ssx_index_packet(g_esp, &out_eax, &out_ecx, &out_edx, NULL)) {
+        g_eax = out_eax;
+        g_ecx = out_ecx;
+        g_edx = out_edx;
+        g_ebp = g_seh_ebp = g_esp - 4;
+        g_esp += 16;
+        return;
+    }
 #endif
     sub_00231470_gen();
 }

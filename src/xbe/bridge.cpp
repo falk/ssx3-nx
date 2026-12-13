@@ -82,8 +82,14 @@ static void host_call(X86Context& c, Host fn) {
     extern "C" void name();                                                                                  \
     X86_EXTERN_FUNC(__imp__xbe_sub_##addr);                                                                  \
     X86_FUNC(xbe_sub_##addr) {                                                                               \
-        if (!ssx_leaf<0x##addr>(ctx))                                                                        \
-            host_call(ctx, name);                                                                            \
+        if (ssx_leaf<0x##addr>(ctx))                                                                         \
+            return;                                                                                          \
+        /* Dirty state and ring wraps need the original guest code. */                                       \
+        if constexpr (0x##addr == 0x231470 || 0x##addr == 0x232fc0) {                                        \
+            if (native_leaves)                                                                               \
+                return __imp__xbe_sub_##addr(ctx, base);                                                     \
+        }                                                                                                    \
+        host_call(ctx, name);                                                                                \
     }
 #include "native.inc"
 #undef SSX_NATIVE

@@ -23,11 +23,30 @@ for f in [gen/'x86_recomp_shared.h', *gen.glob('*.cpp')]:
     text = f.read_text().replace('sub_', 'xbe_sub_')
     if f.suffix == '.cpp':
         text = '#include "memory.h"\n' + text
-        # Only rewrite loads followed by a stack pop. Leave stores and
-        # other memory operands on the general mapping path.
+        # Specialize simple stack-relative word transfers. Match only
+        # register operands so no side effects can move across the access.
+        stack = r'(\{ uint32_t ea = \(uint32_t\)\(x86_esp \+ 0x[0-9A-Fa-f]+u\); )'
+        reg = r'(x86_e(?:ax|bx|cx|dx|si|di|bp|sp))'
+        text = re.sub(stack + reg + r' = \(uint32_t\)\(X86_MEM32\(ea\)\);',
+                      r'\1\2 = ssx_stack_load(base, ea);', text)
+        text = re.sub(stack + r'X86_MEM32\(ea\) = \(uint32_t\)\(' + reg + r'\);',
+                      r'\1ssx_stack_store(base, ea, \2);', text)
         for sp in ("x86_esp", "ctx.esp"):
             text = text.replace(f"= X86_MEM32({sp}); {sp} += 4;",
                                 f"= ssx_stack_load(base, {sp}); {sp} += 4;")
+        # Keep the terrain batch in the SDK caller. Its condition flags are
+        # dead at the join (xor overwrites them before the next test).
+        if 'X86_FUNC(__imp__xbe_sub_001F95F0)' in text:
+            start = text.index('loc_001F97F2:') + len('loc_001F97F2:')
+            end = text.index('\t// 001F992C ', start)
+            block = text[start:end]
+            if block.count('xbe_sub_002317B0(ctx, base)') != 8 or 'loc_' in block:
+                raise ValueError('Unexpected terrain attribute sequence')
+            text = (text[:start] + '\n\tif (!ssx_terrain(x86_esi, x86_edi, x86_esp, &x86_ebp, '
+                    '&x86_eax, &x86_ecx, &x86_edx)) {' + block + '\t}\n' + text[end:])
+            text = text.replace('#include "memory.h"\n', '#include "memory.h"\n'
+                                'extern "C" int ssx_terrain(uint32_t, uint32_t, uint32_t, '
+                                'uint32_t*, uint32_t*, uint32_t*, uint32_t*);\n', 1)
         # Mark backward branches within each function. The platform holds
         # the guest CPU lock until a kernel wait or a loop yield.
         def loops(match):

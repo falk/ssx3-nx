@@ -12,6 +12,8 @@ extern "C" void sdk_draw_math(unsigned pc, uint32_t* regs, void* mm) {
     memcpy(c.mm, mm, sizeof c.mm);
     bool ok = false;
     switch (pc) {
+    case 0x232fc0: ok = ssx_leaf<0x232fc0>(c); break;
+    case 0x231470: ok = ssx_leaf<0x231470>(c); break;
     case 0x149a80: ok = ssx_leaf<0x149a80>(c); break;
     case 0x1e7be0: ok = ssx_leaf<0x1e7be0>(c); break;
     case 0x232150: ok = ssx_leaf<0x232150>(c); break;
@@ -66,6 +68,26 @@ extern "C" int sdk_scalars() {
     g_xbox_pagemap[0x800] = old_page;
     if (!mapped)
         return 6;
+    // A mapped stack may point into the device aperture. The MMIO stub
+    // returns the address, including for each half of a 64-bit load.
+    if (ssx_stack_load(base, 0xfe800040) != 0xfe800040 ||
+        uint64_t(X86_MEM64(0xfe800050)) != 0xfe800054fe800050ULL)
+        return 7;
+    ssx_stack_store(base, 0xfe800040, 42);
+    X86_MEM64(0xfe800050) = 123;
+    // Dirty state and short rings must defer without consuming the call.
+    c.esp = 0x600000;
+    c.df = 0;
+    X86_MEM32(c.esp + 4) = 0x501000;
+    X86_MEM32(c.esp + 8) = 3;
+    X86_MEM32(c.esp + 12) = 0x502000;
+    X86_MEM32(0x24b0d8) = 0x500000;
+    X86_MEM32(0x24ac38) = 1;
+    X86_MEM32(0x500000) = 0x540000;
+    X86_MEM32(0x500004) = 0x540000;
+    if (ssx_leaf<0x231470>(c) || ssx_leaf<0x232fc0>(c) || c.esp != 0x600000 ||
+        uint32_t(X86_MEM32(0x24ac38)) != 1 || uint32_t(X86_MEM32(0x500000)) != 0x540000)
+        return 8;
     native_leaves = false;
     return ssx_leaf<0x212388>(c);
 }
