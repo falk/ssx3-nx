@@ -72,13 +72,23 @@ def main():
         folder = Path(tmp)
         (folder / "local.h").write_text("\n".join(local_sources()) + "\n")
         binary = folder / "check"
+        extra = []
+        if os.environ.get("SDK"):
+            sdk = Path(os.environ["SDK"]).resolve()
+            obj = folder / "sdk.o"
+            subprocess.run([
+                DK / "devkitA64/bin/aarch64-none-elf-g++", "-std=gnu++20", "-O3",
+                "-fno-strict-aliasing", "-ffp-contract=off", "-D__SWITCH__",
+                "-Isrc", f"-I{sdk}/runtime", "-c", "tools/arm64/sdk.cpp", "-o", obj,
+            ], cwd=ROOT, check=True)
+            extra = ["-DTEST_SDK", obj]
         subprocess.run([
             DK / "devkitA64/bin/aarch64-none-elf-gcc", "-O3", "-fno-strict-aliasing",
             "-fwrapv", "-ffp-contract=off", "-fno-math-errno", "-D__SWITCH__",
             "-DXBOX_GUEST_REGS=1", "-include", KERNEL / "xbox_guest_regs.h",
             "-Isrc", "-Isrc/recomp", f"-I{KERNEL}", f"-I{DK}/libnx/include", f"-I{folder}",
             "-ffunction-sections", "-fdata-sections", "-nostartfiles", "-static",
-            "-Wl,--gc-sections,-Ttext=0x400000,-e,_start", "tools/arm64/check.c",
+            "-Wl,--gc-sections,-Ttext=0x400000,-e,_start", "tools/arm64/check.c", *extra,
             "-o", binary, "-lm", "-lc", "-lnosys"
         ], cwd=ROOT, check=True)
         subprocess.run(["qemu-aarch64", binary], cwd=folder, check=True)

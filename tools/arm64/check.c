@@ -53,6 +53,20 @@ static void put(uint32_t value)
                      : "x0", "x1", "x2", "x8", "memory");
 }
 typedef void (*fn)(void);
+#ifdef TEST_SDK
+extern void sdk_draw_math(unsigned pc, uint32_t *regs, void *mm);
+extern int sdk_scalars(void);
+static void run_sdk(unsigned pc)
+{
+    uint32_t regs[] = {g_esp, g_eax, g_ecx, g_edx};
+    sdk_draw_math(pc, regs, &g_mm0);
+    /* Legacy fixtures record the published callee frame. The SDK test
+     * independently checks that the caller's EBP survived. */
+    if (pc == 0x149a80 || pc == 0x1e7be0)
+        g_ebp = g_seh_ebp = g_esp - 4;
+    g_esp = regs[0]; g_eax = regs[1]; g_ecx = regs[2]; g_edx = regs[3];
+}
+#endif
 static unsigned seed = 111;
 static float rnd(void)
 {
@@ -99,7 +113,12 @@ static void run_math(fn func, struct outcome_math *record, unsigned k, unsigned 
     }
     if (k == 3)
         MEMF(g_esp + 4) = j % 7 ? values[10] * 60 : (int)(j % 39) - 20;
-    func();
+#ifdef TEST_SDK
+    if (func == native_math[4]) run_sdk(0x149a80);
+    else if (func == native_math[5]) run_sdk(0x1e7be0);
+    else
+#endif
+        func();
     uint32_t result[] = {g_esp, g_eax,     g_ecx,    g_edx,   g_esi,   g_edi,
                          g_ebp, g_seh_ebp, g_fp_top, g_fp_cc, g_fp_cmp};
     memcpy(record->regs, result, sizeof result);
@@ -273,7 +292,12 @@ static void run_draw(fn func, struct outcome_draw *record, unsigned k, unsigned 
             ST32(a + 27 + i * 16, j + i * 16);
         }
     }
-    func();
+#ifdef TEST_SDK
+    if (func == native_draw[1]) run_sdk(0x232150);
+    else if (func == native_draw[4]) run_sdk(0x2320a0);
+    else
+#endif
+        func();
     uint32_t result[] = {g_esp, g_eax,     g_ecx,    g_edx,   g_esi,   g_edi,
                          g_ebp, g_seh_ebp, g_fp_top, g_fp_cc, g_fp_cmp};
     memcpy(record->regs, result, sizeof result);
@@ -508,5 +532,8 @@ void _start(void)
     check(test_stream(), 5);
     check(test_memory(), 6);
     check(test_terrain(), 7);
+#ifdef TEST_SDK
+    check(sdk_scalars(), 8);
+#endif
     __asm__ volatile("mov w0, #0; mov x8, #93; svc #0" ::: "x0", "x8", "memory");
 }

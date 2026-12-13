@@ -180,6 +180,7 @@ endif()
 
 if(SSX3NX_XBE)
     target_sources(${PROJECT_NAME} PRIVATE src/xbe/bridge.cpp "${XBE_DIR}/callbacks.S" ${XBE_OBJECTS})
+    set_source_files_properties(src/xbe/bridge.cpp PROPERTIES COMPILE_OPTIONS "-O3;-ffp-contract=off;-fno-strict-aliasing")
     target_include_directories(${PROJECT_NAME} PRIVATE "${XBE_SDK}/runtime" "${XBE_DIR}" src/recomp/gen)
 endif()
 

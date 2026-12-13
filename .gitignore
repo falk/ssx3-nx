@@ -129,3 +129,4 @@ AGENTS.md
 *.nso
 docs/screenshots/
 docs/videos/
+__pycache__/

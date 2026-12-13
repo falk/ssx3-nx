@@ -1,5 +1,6 @@
 // Adapt the SDK's explicit CPU state to the SSX platform's per-thread state.
 #include "cpu/x86_ops.h"
+#include "leaf.h"
 #include <cstdio>
 #include <cstdlib>
 #include <time.h>
@@ -81,7 +82,8 @@ static void host_call(X86Context& c, Host fn) {
     extern "C" void name();                                                                                  \
     X86_EXTERN_FUNC(__imp__xbe_sub_##addr);                                                                  \
     X86_FUNC(xbe_sub_##addr) {                                                                               \
-        host_call(ctx, name);                                                                                \
+        if (!ssx_leaf<0x##addr>(ctx))                                                                        \
+            host_call(ctx, name);                                                                            \
     }
 #include "native.inc"
 #undef SSX_NATIVE
@@ -93,6 +95,8 @@ uint32_t x86_icall_lo = 0, x86_icall_count = 0;
 // Publish the table once, before the first guest instruction can start workers.
 // Keep tracing on the slow path so manual hooks retain dispatch priority.
 static X86Func** make_dispatch() {
+    const char* setting = getenv("SSX3NX_NATIVE_RENDER");
+    native_leaves = !(setting && *setting == '0') && !getenv("SSX3NX_XBE_NO_LEAVES");
     const uint32_t count = X86CodeEnd - X86CodeBase;
     auto table = static_cast<X86Func**>(calloc(count, sizeof(X86Func*)));
     if (!table)
