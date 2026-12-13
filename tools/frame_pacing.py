@@ -50,6 +50,7 @@ def headroom(lines, race=False):
     """Summarize logged windows. CPU and GPU work can overlap."""
     ready = not race
     cpu, gpu = [], []
+    frames = submitted = merged = 0
     for line in lines:
         if not ready:
             ready = "briefing: a:200" in line
@@ -60,6 +61,12 @@ def headroom(lines, race=False):
         span = re.search(r"GPU span avg ([0-9.]+) max ([0-9.]+) ms", line)
         if span:
             gpu.append(tuple(map(float, span.groups())))
+            counts = re.search(r"\[DEKO\] (\d+) frames, .*? (\d+) draws, generic", line)
+            if counts:
+                frames += int(counts[1])
+                submitted += int(counts[2])
+                saved = re.search(r" merged (\d+)", line)
+                merged += int(saved[1]) if saved else 0
     if not cpu or not gpu:
         raise ValueError("need split and GPU span statistics in this window")
     p90 = sorted(cpu)[(90 * len(cpu) - 1) // 100]
@@ -67,9 +74,14 @@ def headroom(lines, race=False):
     peak = max(m for _, m in gpu)
     spare = 1000 / 60 - p90
     status = "spare" if spare >= 0 else "over budget"
+    draws = ""
+    if frames and submitted:
+        source = submitted + merged
+        draws = (f", draws/frame {source / frames:.1f} incoming, {submitted / frames:.1f} submitted "
+                 f"({100 * merged / source:.1f}% merged)")
     return (f"update + render p90 {p90:.1f} ms over {len(cpu)} windows "
             f"({abs(spare):.1f} ms {status} at 60 FPS), "
-            f"GPU scene mean {avg:.2f} ms over {len(gpu)} windows, peak {peak:.2f} ms")
+            f"GPU scene mean {avg:.2f} ms over {len(gpu)} windows, peak {peak:.2f} ms{draws}")
 
 
 def main():

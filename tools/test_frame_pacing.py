@@ -43,6 +43,13 @@ class FramePacingTest(unittest.TestCase):
         self.assertIn("peak 13.00 ms", result)
         self.assertIn("33.3 ms over budget", headroom(lines))
 
+    def test_draw_counts(self):
+        lines = ["per frame U 4 R 10",
+                 "[DEKO] 30 frames, avg ms fence 0, 300 draws, generic VS 0 FS 0, GPU span avg 5 max 8 ms",
+                 "[DEKO] 60 frames, avg ms fence 0, 600 draws, generic VS 0 FS 0, GPU span avg 6 max 9 ms, "
+                 "raw 300 draws 400 KiB max 2 KiB fail 0 merged 300"]
+        self.assertIn("13.3 incoming, 10.0 submitted (25.0% merged)", headroom(lines))
+
     def test_bad_trace(self):
         for tail in ([], [0], [-4], ["bad"], [1, 2]):
             with self.assertRaisesRegex(ValueError, "line 2"):

@@ -48,6 +48,20 @@ game-thread work. GPU mean gives each reporting window equal weight. The
 peak is the largest individual scene time. Window summaries cannot be
 sliced with `--frames` or `--skip`.
 
+## Draw batching
+
+The Switch renderer combines adjacent draws that share the same state and
+shader constants. It preserves the order of the original geometry. A
+primitive restart separates triangle strips. Raw vertex inputs get their
+own table per draw, selected by the upper six bits of each batched index.
+
+Use `--headroom` to compare incoming draws with GPU submissions in the same
+run. The first draw in each batch counts as a submission. The `merged`
+counter tracks additional draws folded into those submissions. The FPS
+overlay still counts the game's original draws. For comparisons use
+`SSX3NX_BATCH=0` to disable batching, `SSX3NX_BATCH=2` for small unpacked
+draws only, or the default `SSX3NX_BATCH=1` for both paths.
+
 ## Sampling functions
 
 Copy the **matching** `$out/SSX3NX.sym` to
