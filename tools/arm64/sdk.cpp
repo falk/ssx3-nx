@@ -1,17 +1,26 @@
 // Feed the same fixtures as check.c through the SDK register ABI.
 #include "xbe/leaf.h"
 
-extern "C" void sdk_draw_math(unsigned pc, uint32_t* regs, void* mm) {
+extern "C" void sdk_draw_math(unsigned pc, uint32_t* regs, void* mm, void* xmm, double* st) {
     native_leaves = true;
     X86Context c{};
     c.esp = regs[0];
     c.eax = regs[1];
     c.ecx = regs[2];
     c.edx = regs[3];
+    c.fcw = regs[4];
+    c.top = regs[5];
+    memcpy(c.st, st, sizeof c.st);
+    memcpy(c.xmm, xmm, sizeof c.xmm);
     c.ebp = 0xa5a5a5a5;
     memcpy(c.mm, mm, sizeof c.mm);
     bool ok = false;
     switch (pc) {
+    case 0x1d720: ok = ssx_leaf<0x1d720>(c); break;
+    case 0x1d9d0: ok = ssx_leaf<0x1d9d0>(c); break;
+    case 0x1e4b0: ok = ssx_leaf<0x1e4b0>(c); break;
+    case 0x5a5b0: ok = ssx_leaf<0x5a5b0>(c); break;
+
     case 0x232fc0: ok = ssx_leaf<0x232fc0>(c); break;
     case 0x231470: ok = ssx_leaf<0x231470>(c); break;
     case 0x149a80: ok = ssx_leaf<0x149a80>(c); break;
@@ -25,7 +34,9 @@ extern "C" void sdk_draw_math(unsigned pc, uint32_t* regs, void* mm) {
     regs[1] = c.eax;
     regs[2] = c.ecx;
     regs[3] = c.edx;
+    memcpy(st, c.st, sizeof c.st);
     memcpy(mm, c.mm, sizeof c.mm);
+    memcpy(xmm, c.xmm, sizeof c.xmm);
 }
 
 extern "C" int sdk_scalars() {
@@ -65,6 +76,28 @@ extern "C" int sdk_scalars() {
     X86_PUSH32(c.esp);
     bool mapped = c.esp == 0x80004000 && ssx_stack_load(base, c.esp) == 0x80004004 &&
                   uint32_t(X86_MEM32(0x4000)) == 0x80004004;
+    int budget = 1;
+    c.host = &budget;
+    uint32_t result = 0, sp = 0x600000;
+    X86_MEM32(0x24b0e0) = 0x80004100;
+    X86_MEM32(0x24b0e4) = 0x80004110;
+    if (!ssx_method(c, base, result, 0x1234, 56, sp) || budget || sp != 0x600004 ||
+        result != 0x80004108 || uint32_t(X86_MEM32(0x24b0e0)) != result ||
+        uint32_t(X86_MEM32(0x4100)) != 0x1234 || uint32_t(X86_MEM32(0x4104)) != 56)
+        return 10;
+    budget = 2;
+    if (ssx_method(c, base, result, 0, 0, sp) || budget != 2 || sp != 0x600004)
+        return 11;
+    budget = 0;
+    X86_MEM32(0x24b0e4) = 0x80005000;
+    if (ssx_method(c, base, result, 0, 0, sp) || budget || sp != 0x600004)
+        return 12;
+    budget = 1;
+    X86_MEM32(0x24b0e0) = 0xfe800000;
+    X86_MEM32(0x24b0e4) = 0xfe810000;
+    if (ssx_method(c, base, result, 0, 0, sp) || budget != 1 || sp != 0x600004 ||
+        result != 0x80004108 || uint32_t(X86_MEM32(0x24b0e0)) != 0xfe800000)
+        return 13;
     g_xbox_pagemap[0x800] = old_page;
     if (!mapped)
         return 6;

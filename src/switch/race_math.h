@@ -79,6 +79,31 @@ static inline float32x4_t race_transform(const float32x4_t *a, float32x4_t b)
     return (r + a[2] * b[2]) + a[3] * b[3];
 }
 
+/* The caller checks that the two matrices do not overlap. */
+static inline void race_model(float *out, const float *rhs, float32x4_t live[7])
+{
+    float32x4x4_t a = vld1q_f32_x4(out), b = vld1q_f32_x4(rhs);
+    for (int i = 0; i < 2; ++i)
+        vst1q_f32(out + i * 4, race_transform(a.val, b.val[i]));
+    /* Leave the live partial sums in the guest SSE registers. */
+    float32x4_t c = b.val[2], d = b.val[3];
+    float32x4_t c2 = a.val[1] * c[1] + a.val[0] * c[0];
+    float32x4_t c3 = a.val[2] * c[2] + c2;
+    float32x4_t c4 = a.val[3] * c[3] + c3;
+    float32x4_t d2 = a.val[1] * d[1] + a.val[0] * d[0];
+    float32x4_t d3 = a.val[2] * d[2] + d2;
+    float32x4_t d4 = a.val[3] * d[3] + d3;
+    vst1q_f32(out + 8, c4);
+    vst1q_f32(out + 12, d4);
+    live[0] = vdupq_laneq_f32(d, 3);
+    live[1] = d2;
+    live[2] = d3;
+    live[3] = d4;
+    live[4] = vdupq_laneq_f32(d, 1);
+    live[5] = vdupq_laneq_f32(c, 3);
+    live[6] = c4;
+}
+
 static inline void race_mul_matrix(float *out, const float *pa, const float *pb)
 {
     float32x4x4_t a = vld1q_f32_x4(pa), b = vld1q_f32_x4(pb);

@@ -9,6 +9,7 @@ using Host = void (*)();
 extern "C" {
 extern __thread uint32_t g_eax, g_ecx, g_edx, g_ebx, g_esp, g_ebp, g_esi, g_edi;
 extern __thread int g_loop_budget;
+int ssx_draw_entry(uint32_t, uint32_t);
 extern __thread uint32_t g_seh_ebp, g_fs_base;
 extern __thread int g_df, g_fp_top;
 extern __thread uint16_t g_fp_control_word, g_fp_cc;
@@ -82,6 +83,13 @@ static void host_call(X86Context& c, Host fn) {
     extern "C" void name();                                                                                  \
     X86_EXTERN_FUNC(__imp__xbe_sub_##addr);                                                                  \
     X86_FUNC(xbe_sub_##addr) {                                                                               \
+        /* Validate every chain, but keep the caller's live SDK context. */                                  \
+        if constexpr (0x##addr == 0x1ee440) {                                                                \
+            if (ssx_draw_entry(ctx.ecx, ssx_stack_load(base, ctx.esp + 4)))                                  \
+                return __imp__xbe_sub_##addr(ctx, base);                                                     \
+            ctx.esp += 8;                                                                                    \
+            return;                                                                                          \
+        }                                                                                                    \
         if (ssx_leaf<0x##addr>(ctx))                                                                         \
             return;                                                                                          \
         /* Dirty state and ring wraps need the original guest code. */                                       \

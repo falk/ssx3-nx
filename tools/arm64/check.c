@@ -54,15 +54,16 @@ static void put(uint32_t value)
 }
 typedef void (*fn)(void);
 #ifdef TEST_SDK
-extern void sdk_draw_math(unsigned pc, uint32_t *regs, void *mm);
+extern void sdk_draw_math(unsigned pc, uint32_t *regs, void *mm, void *xmm, double *st);
 extern int sdk_scalars(void);
 static void run_sdk(unsigned pc)
 {
-    uint32_t regs[] = {g_esp, g_eax, g_ecx, g_edx};
-    sdk_draw_math(pc, regs, &g_mm0);
+    uint32_t regs[] = {g_esp, g_eax, g_ecx, g_edx, g_fp_control_word, g_fp_top};
+    sdk_draw_math(pc, regs, &g_mm0, &g_xmm0, g_fp_stack);
     /* Legacy fixtures record the published callee frame. The SDK test
      * independently checks that the caller's EBP survived. */
-    if (pc == 0x149a80 || pc == 0x1e7be0 || pc == 0x231470)
+    if (pc == 0x1d720 || pc == 0x1d9d0 || pc == 0x5a5b0 ||
+        pc == 0x149a80 || pc == 0x1e7be0 || pc == 0x231470)
         g_ebp = g_seh_ebp = g_esp - 4;
     g_esp = regs[0]; g_eax = regs[1]; g_ecx = regs[2]; g_edx = regs[3];
 }
@@ -82,6 +83,7 @@ static fn lifted_math[] = {ref_sub_0001D720, ref_sub_0001D9D0, ref_sub_0001E4B0,
 struct outcome_math {
     uint32_t regs[11];
     float xmm[32], out[16], args[4];
+    double scratch;
 };
 static void run_math(fn func, struct outcome_math *record, unsigned k, unsigned j, float *values)
 {
@@ -114,7 +116,11 @@ static void run_math(fn func, struct outcome_math *record, unsigned k, unsigned 
     if (k == 3)
         MEMF(g_esp + 4) = j % 7 ? values[10] * 60 : (int)(j % 39) - 20;
 #ifdef TEST_SDK
-    if (func == native_math[4]) run_sdk(0x149a80);
+    if (func == native_math[0]) run_sdk(0x1d720);
+    else if (func == native_math[1]) run_sdk(0x1d9d0);
+    else if (func == native_math[2]) run_sdk(0x1e4b0);
+    else if (func == native_math[6] && j % 7) run_sdk(0x5a5b0);
+    else if (func == native_math[4]) run_sdk(0x149a80);
     else if (func == native_math[5]) run_sdk(0x1e7be0);
     else
 #endif
@@ -122,8 +128,10 @@ static void run_math(fn func, struct outcome_math *record, unsigned k, unsigned 
     uint32_t result[] = {g_esp, g_eax,     g_ecx,    g_edx,   g_esi,   g_edi,
                          g_ebp, g_seh_ebp, g_fp_top, g_fp_cc, g_fp_cmp};
     memcpy(record->regs, result, sizeof result);
-    if (k == 6)
+    if (k == 6) {
         memcpy(record->xmm, &g_xmm0, 128);
+        record->scratch = g_fp_stack[(g_fp_top + 7) & 7];
+    }
     if (k == 1)
         memcpy(record->xmm, g_xmm0.f, 16);
     memcpy(record->out, ram + d, 64);
@@ -489,7 +497,7 @@ static int test_batch(void)
     draw_rows(&gpu, vertices, 4, 1, NULL, 4, &s);
     vertices[0] = 2;
     draw_rows(&gpu, vertices, 4, 1, NULL, 4, &s);
-    if (submissions || gpu.merged != 1 || ((float *)gpu.batch.data)[0] != 1 ||
+    if (submissions || gpu.merged_frame != 1 || ((float *)gpu.batch.data)[0] != 1 ||
         ((float *)gpu.batch.data)[16] != 2) return 1;
     s.stencil_ref++;
     draw_rows(&gpu, vertices, 4, 1, NULL, 4, &s);
@@ -595,6 +603,28 @@ static int test_memory(void)
     return (v.u[3] != 0xfe80000c) ? 30 : 0;
 }
 
+static int test_draw_chain(void)
+{
+    const uint32_t ren = 0x300000, entry = 0x400000, obj = 0x500000, vt = 0x281c40;
+    uint32_t bad = 0, table = 0;
+    ST32(ren + 0x81b0, entry);
+    ST32(entry, obj);
+    ST16(entry + 32, 1);
+    ST32(entry + 36, obj + 4);
+    ST16(entry + 68, 0xffff);
+    ST32(obj, vt);
+    ST32(obj + 4, vt);
+    ST32(vt, 0x11000);
+    if (!drawq_entry_ok(ren, entry, &bad, &table))
+        return 1;
+    ST32(obj + 4, 0xc3b4f988);
+    if (drawq_entry_ok(ren, entry, &bad, &table) || bad != obj + 4 || table != 0xc3b4f988)
+        return 2;
+    ST32(obj + 4, vt);
+    ST16(entry + 68, 0); /* A cycle must terminate at the chain limit. */
+    return drawq_entry_ok(ren, entry, &bad, &table) ? 3 : 0;
+}
+
 static void check(int result, unsigned group)
 {
     if (!result)
@@ -608,6 +638,7 @@ void _start(void)
     g_guest_tsr = &ctx;
     for (unsigned i = 0; i < 4096; i++)
         g_xbox_pagemap[i] = (uintptr_t)ram;
+    check(test_draw_chain(), 11);
     check(test_math(), 1);
     check(test_draw(), 2);
     check(test_indices(), 3);

@@ -21,6 +21,60 @@ extern "C" int ssx_bind_stream(uint32_t, uint32_t*, uint32_t*, uint32_t*);
 extern "C" int ssx_index_packet(uint32_t, uint32_t*, uint32_t*, uint32_t*, void*);
 
 template <uint32_t pc> static inline bool ssx_leaf(X86Context& c) {
+    if constexpr (pc == 0x5a5b0) {
+        if (!native_leaves || !ssx_ram(c.esp, 8) || !ssx_ram(c.ecx, 64))
+            return false;
+        uint32_t rhs = X86_MEM32(c.esp + 4);
+        if (!ssx_ram(rhs, 64) || (c.ecx + 64 > rhs && rhs + 64 > c.ecx))
+            return false;
+        float32x4_t live[7];
+        race_model(ssx_floats(c.ecx), ssx_floats(rhs), live);
+        memcpy(c.xmm, live, sizeof live);
+        c.st[(c.top + 7) & 7] = live[0][0];
+        c.eax = rhs;
+        c.esp += 8;
+        return true;
+    }
+    if constexpr (pc == 0x1d720 || pc == 0x1d9d0 || pc == 0x1e4b0) {
+        constexpr bool basis = pc == 0x1e4b0;
+        if (!native_leaves || !ssx_ram(c.esp, basis ? 8 : 12) || !ssx_ram(c.ecx, basis ? 32 : 16))
+            return false;
+        uint32_t dst = X86_MEM32(c.esp + 4);
+        if (!ssx_ram(dst, basis ? 64 : 16))
+            return false;
+        float* out = ssx_floats(dst);
+        const float* src = ssx_floats(c.ecx);
+        int wide = c.fcw & 0x300u;
+        if constexpr (basis) {
+            float32x4_t q = vld1q_f32(src + 4);
+            race_basis(out, q, wide);
+            X86_MEMF32(c.esp + 4) = 1.f - (q[0] + q[0]) * q[0];
+            out[12] = src[0];
+            out[13] = src[1];
+            memcpy(&c.edx, out + 13, 4);
+            out[14] = src[2];
+            memcpy(&c.ecx, out + 14, 4);
+            out[15] = 1.f;
+        } else {
+            uint32_t arg = X86_MEM32(c.esp + 8);
+            if (!ssx_ram(arg, pc == 0x1d720 ? 16 : 12))
+                return false;
+            const float* rhs = ssx_floats(arg);
+            if constexpr (pc == 0x1d720) {
+                vst1q_f32(out, race_quat_mul(vld1q_f32(src), vld1q_f32(rhs), wide));
+                memcpy(&c.edx, out + 3, 4);
+                c.ecx = dst;
+            } else {
+                float32x4_t v = {rhs[0], rhs[1], rhs[2], 0};
+                float32x4_t rot = race_rotate(vld1q_f32(src), v, wide);
+                vst1q_f32(c.xmm[0].f, rot);
+                vst1q_f32(out, rot);
+            }
+        }
+        c.eax = dst;
+        c.esp += basis ? 8 : 12;
+        return true;
+    }
     if constexpr (pc == 0x232fc0 || pc == 0x231470) {
         if (!native_leaves || c.df || !ssx_ram(c.esp, 16))
             return false;

@@ -23,6 +23,16 @@ for f in [gen/'x86_recomp_shared.h', *gen.glob('*.cpp')]:
     text = f.read_text().replace('sub_', 'xbe_sub_')
     if f.suffix == '.cpp':
         text = '#include "memory.h"\n' + text
+        # Avoid spilling every live register around a two-word pushbuffer
+        # write. Leave the guest push and the complete slow call intact.
+        def method(match):
+            if not all('ctx.' + reg + ' = x86_' + reg + ';' in match[2]
+                       for reg in ('eax', 'ecx', 'edx', 'esp')):
+                return match[0]
+            return (match[1] + 'if (!ssx_method(ctx, base, x86_eax, x86_ecx, x86_edx, x86_esp)) '
+                    + match[2])
+        text = re.sub(r'^(\s*X86_PUSHL\(0x[0-9A-F]+u\); )(\{ [^{}\n]*xbe_sub_0022A710\(ctx, base\); [^{}\n]*\})$',
+                      method, text, flags=re.M)
         # Specialize simple stack-relative word transfers. Match only
         # register operands so no side effects can move across the access.
         stack = r'(\{ uint32_t ea = \(uint32_t\)\(x86_esp \+ 0x[0-9A-Fa-f]+u\); )'

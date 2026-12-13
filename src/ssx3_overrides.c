@@ -4039,18 +4039,25 @@ static int drawq_entry_ok(uint32_t ren, uint32_t e, uint32_t *bad_obj, uint32_t 
 
 extern void sub_001EE440_gen(void);
 
-void sub_001EE440(void)
+int ssx_draw_entry(uint32_t ren, uint32_t e)
 {
     static unsigned skipped;
-    uint32_t ren = g_ecx, e = MEM32(g_esp + 4), bad_obj = 0, bad_vt = 0;
+    uint32_t bad_obj = 0, bad_vt = 0;
     if (!drawq_entry_ok(ren, e, &bad_obj, &bad_vt)) {
         if (++skipped <= 5 || skipped % 100 == 0)
             log_msg(LOG_WARN, "DRAWQ", "draw entry %08X skipped: object %08X vtable %08X not valid "
                     "(%u so far; was a crash, see ssx3_overrides.c)", e, bad_obj, bad_vt, skipped);
-        g_esp += 8;                      /* stdcall: return address + the entry */
-        return;
+        return 0;
     }
-    sub_001EE440_gen();
+    return 1;
+}
+
+void sub_001EE440(void)
+{
+    if (ssx_draw_entry(g_ecx, MEM32(g_esp + 4)))
+        sub_001EE440_gen();
+    else
+        g_esp += 8;                      /* stdcall: return address + the entry */
 }
 
 /*
@@ -4537,28 +4544,16 @@ void sub_0005A5B0(void)
     uint32_t sp = g_esp, pa = g_ecx, pb = MEM32(sp + 4);
     if (native_render_on() && race_ram(pa, 64) && race_ram(pb, 64) &&
         (pa + 64 <= pb || pb + 64 <= pa)) {
-        float *out = race_ptr(pa);
-        float32x4x4_t a = vld1q_f32_x4(out), b = vld1q_f32_x4(race_ptr(pb));
-        for (int i = 0; i < 2; ++i)
-            vst1q_f32(out + i * 4, race_transform(a.val, b.val[i]));
-        /* Leave the live partial sums in the guest SSE registers. */
-        float32x4_t c = b.val[2], d = b.val[3];
-        float32x4_t c2 = a.val[1] * c[1] + a.val[0] * c[0];
-        float32x4_t c3 = a.val[2] * c[2] + c2;
-        float32x4_t c4 = a.val[3] * c[3] + c3;
-        float32x4_t d2 = a.val[1] * d[1] + a.val[0] * d[0];
-        float32x4_t d3 = a.val[2] * d[2] + d2;
-        float32x4_t d4 = a.val[3] * d[3] + d3;
-        vst1q_f32(out + 8, c4);
-        vst1q_f32(out + 12, d4);
-        vst1q_f32(g_xmm0.f, vdupq_laneq_f32(d, 3));
-        vst1q_f32(g_xmm1.f, d2);
-        vst1q_f32(g_xmm2.f, d3);
-        vst1q_f32(g_xmm3.f, d4);
-        vst1q_f32(g_xmm4.f, vdupq_laneq_f32(d, 1));
-        vst1q_f32(g_xmm5.f, vdupq_laneq_f32(c, 3));
-        vst1q_f32(g_xmm6.f, c4);
-        g_fp_stack[(g_fp_top + 7) & 7] = d[3];
+        float32x4_t live[7];
+        race_model(race_ptr(pa), race_ptr(pb), live);
+        vst1q_f32(g_xmm0.f, live[0]);
+        vst1q_f32(g_xmm1.f, live[1]);
+        vst1q_f32(g_xmm2.f, live[2]);
+        vst1q_f32(g_xmm3.f, live[3]);
+        vst1q_f32(g_xmm4.f, live[4]);
+        vst1q_f32(g_xmm5.f, live[5]);
+        vst1q_f32(g_xmm6.f, live[6]);
+        g_fp_stack[(g_fp_top + 7) & 7] = live[0][0];
         g_eax = pb;
         g_ebp = g_seh_ebp = sp - 4;
         g_esp = sp + 8;

@@ -130,3 +130,23 @@ static inline void ssx_push(uint8_t* ram, uint32_t& sp, uint32_t value) {
 #undef X86_PUSH32
 #define X86_PUSHL(v) ssx_push(base, x86_esp, (v))
 #define X86_PUSH32(v) ssx_push(base, ctx.esp, (v))
+
+// The caller has already pushed the return address. Defer ring wraps,
+// device writes and pending scheduler yields to the original routine.
+static inline bool ssx_method(X86Context& c, uint8_t* ram, uint32_t& result,
+                              uint32_t method, uint32_t value, uint32_t& sp) {
+    auto budget = static_cast<int*>(c.host);
+    if (*budget <= 0)
+        return false;
+    const uint32_t put = ssx_stack_load(ram, 0x24b0e0);
+    if ((put & 0x7fffffffu) > 0x03fffff8 || put + 8 >= ssx_stack_load(ram, 0x24b0e4))
+        return false;
+    --*budget;
+    result = put + 8;
+    ssx_stack_store(ram, 0x24b0e0, result);
+    auto cmd = reinterpret_cast<volatile SsxWord<uint32_t>*>(ssx_ptr(put));
+    cmd[0].value = method;
+    cmd[1].value = value;
+    sp += 4;
+    return true;
+}
