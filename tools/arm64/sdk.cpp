@@ -23,7 +23,19 @@ extern "C" void sdk_draw_math(unsigned pc, uint32_t* regs, void* mm, void* xmm, 
 
     case 0x232fc0: ok = ssx_leaf<0x232fc0>(c); break;
     case 0x231470: ok = ssx_leaf<0x231470>(c); break;
-    case 0x149a80: ok = ssx_leaf<0x149a80>(c); break;
+    case 0x149a80: {
+        // The generated caller holds the authoritative registers locally.
+        uint32_t eax = c.eax, esp = c.esp, edx = c.edx;
+        c.esp = c.eax = c.ecx = c.edx = 0;
+        ok = ssx_direct<0x149a80>(c, eax, regs[2], edx, esp);
+        if (c.esp || c.eax || c.ecx || c.edx)
+            __builtin_trap();
+        c.eax = eax;
+        c.esp = esp;
+        c.ecx = regs[2];
+        c.edx = edx;
+        break;
+    }
     case 0x1e7be0: ok = ssx_leaf<0x1e7be0>(c); break;
     case 0x232150: ok = ssx_leaf<0x232150>(c); break;
     case 0x2320a0: ok = ssx_leaf<0x2320a0>(c); break;
@@ -52,6 +64,36 @@ extern "C" int sdk_scalars() {
     X86_MEMF32(c.ecx + 12) = 1.0f;
     if (!ssx_leaf<0x13b2e0>(c) || c.eax != 0x007fffff || c.edx || c.fsw != 0x4000 || c.esp != 0x600004)
         return 1;
+    // Compare the vector pack against the former scalar conversion over
+    // raw float bit patterns, including NaNs, infinities and byte boundaries.
+    uint32_t seed = 7;
+    const uint32_t edges[] = {0, 0x80000000, 0x3f800000, 0x3f7fffff,
+                              0x7f800000, 0xff800000, 0x7fc00000, 0x7f800001};
+    for (unsigned j = 0; j < 32768; ++j) {
+        uint32_t expected = 0, high = 0, status = 0;
+        for (unsigned i = 0; i < 4; ++i) {
+            seed = seed * 1664525u + 1013904223u;
+            uint32_t bits = j < 8 ? edges[(j + i) % 8] : seed;
+            X86_MEM32(c.ecx + i * 4) = bits;
+            float input;
+            memcpy(&input, &bits, sizeof input);
+            float x = float(double(input) * 255.0);
+            float limit = x < 0.f ? 0.f : 255.f;
+            status = x != x ? 0x4500 : x < limit ? 0x100 : x > limit ? 0 : 0x4000;
+            x = x < 0.f ? 0.f : x > 255.f ? 255.f : x;
+            int64_t value = x == x ? int64_t(x) : INT64_MIN;
+            expected = (expected << 8) | uint32_t(value);
+            high = uint32_t(uint64_t(value) >> 32);
+        }
+        uint32_t eax = 1, edx = 2, esp = 3;
+        if (!ssx_direct<0x13b2e0>(c, eax, c.ecx, edx, esp) || eax != expected ||
+            edx != high || esp != 7 || c.fsw != status || c.esp != 0x600004)
+            return 14;
+    }
+    X86_MEMF32(0x2e0ffc) = 1.f;
+    if (ssx_leaf<0x13b2e0>(c) || c.esp != 0x600004)
+        return 15;
+    X86_MEMF32(0x2e0ffc) = 255.f;
     c.top = 7;
     c.st[7] = -12.75;
     if (!ssx_leaf<0x212388>(c) || c.eax != uint32_t(-12) || c.edx != UINT32_MAX || c.top)
@@ -76,6 +118,24 @@ extern "C" int sdk_scalars() {
     X86_PUSH32(c.esp);
     bool mapped = c.esp == 0x80004000 && ssx_stack_load(base, c.esp) == 0x80004004 &&
                   uint32_t(X86_MEM32(0x4000)) == 0x80004004;
+    // Mapped, unaligned arguments. A device operand must defer without
+    // touching the local registers, stack or destination.
+    uint32_t dst = 0x80004800, lhs = 0x80004600, rhs = 0x80004700;
+    uint32_t eax = 0xabc, edx = 0xdef, esp = 0x80004001;
+    X86_MEM32(esp + 4) = dst;
+    X86_MEM32(esp + 8) = 0xfe800000;
+    X86_MEM32(dst) = 42;
+    if (ssx_direct<0x149a80>(c, eax, lhs, edx, esp) || eax != 0xabc || edx != 0xdef ||
+        esp != 0x80004001 || uint32_t(X86_MEM32(dst)) != 42)
+        return 16;
+    X86_MEM32(esp + 8) = rhs;
+    for (unsigned i = 0; i < 16; ++i) {
+        X86_MEMF32(lhs + i * 4) = i % 5 == 0 ? 1.f : 0.f;
+        X86_MEMF32(rhs + i * 4) = float(i + 1);
+    }
+    if (!ssx_direct<0x149a80>(c, eax, lhs, edx, esp) || eax != dst || edx != 0xdef ||
+        esp != 0x8000400d || memcmp(ssx_ptr(dst), ssx_ptr(rhs), 64))
+        return 17;
     int budget = 1;
     c.host = &budget;
     uint32_t result = 0, sp = 0x600000;
@@ -122,5 +182,6 @@ extern "C" int sdk_scalars() {
         uint32_t(X86_MEM32(0x24ac38)) != 1 || uint32_t(X86_MEM32(0x500000)) != 0x540000)
         return 8;
     native_leaves = false;
-    return ssx_leaf<0x212388>(c);
+    return ssx_leaf<0x212388>(c) || ssx_direct<0x13b2e0>(c, eax, lhs, edx, esp) ||
+           ssx_direct<0x149a80>(c, eax, lhs, edx, esp);
 }

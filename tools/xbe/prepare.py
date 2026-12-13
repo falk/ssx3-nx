@@ -33,6 +33,21 @@ for f in [gen/'x86_recomp_shared.h', *gen.glob('*.cpp')]:
                     + match[2])
         text = re.sub(r'^(\s*X86_PUSHL\(0x[0-9A-F]+u\); )(\{ [^{}\n]*xbe_sub_0022A710\(ctx, base\); [^{}\n]*\})$',
                       method, text, flags=re.M)
+        # Restrict inlining to render callers. The SDK keeps x87 state in
+        # ctx and spills local GPRs and vectors only on the fallback.
+        def direct(match):
+            push, body, pc = match.groups()
+            for reg in ('eax', 'ecx', 'edx', 'esp'):
+                if (f'ctx.{reg} = x86_{reg};' not in body or
+                        f'x86_{reg} = ctx.{reg};' not in body):
+                    return match[0]
+            return (push + f'if (!ssx_direct<0x{pc}>(ctx, x86_eax, x86_ecx, x86_edx, x86_esp)) '
+                    + body)
+        text = re.sub(r'^(\s*X86_PUSHL\(0x1[EF][0-9A-F]{4}u\); )(\{ [^{}\n]*'
+                      r'xbe_sub_(00149A80|0013B2E0|00212388)\(ctx, base\); [^{}\n]*\})$',
+                      direct, text, flags=re.M)
+        if 'ssx_direct<' in text:
+            text = '#include "leaf.h"\n' + text
         # Specialize simple stack-relative word transfers. Match only
         # register operands so no side effects can move across the access.
         stack = r'(\{ uint32_t ea = \(uint32_t\)\(x86_esp \+ 0x[0-9A-Fa-f]+u\); )'

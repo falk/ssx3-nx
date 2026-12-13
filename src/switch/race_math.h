@@ -104,7 +104,7 @@ static inline void race_model(float *out, const float *rhs, float32x4_t live[7])
     live[6] = c4;
 }
 
-static inline void race_mul_matrix(float *out, const float *pa, const float *pb)
+static inline __attribute__((always_inline)) void race_mul_matrix(float *out, const float *pa, const float *pb)
 {
     float32x4x4_t a = vld1q_f32_x4(pa), b = vld1q_f32_x4(pb);
     for (unsigned i = 0; i < 4; ++i)

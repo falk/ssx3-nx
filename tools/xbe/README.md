@@ -28,6 +28,45 @@ by default. The native SDK build uses separate `build/migrate` and
 `build/sdk-switch` directories. Delete the generated `build/migrate/key`
 to force guest regeneration.
 
+## Render calls
+
+For the pinned PAL build, `prepare.py` specializes direct calls with return
+addresses in 0x1E0000–0x1FFFFF when the generated code saves and reloads
+EAX, ECX, EDX and ESP. The caller still pushes the guest return address.
+On a hit, `ssx_direct` reads local registers and updates only the result
+registers, stack pointer and any affected x87 state. The original SDK
+call handles misses, including device addresses and disabled native leaves.
+
+| Helper | Direct sites | Work |
+|---|---:|---|
+| 00149A80 | 9 | Inline NEON matrix multiply, loading both inputs before writing |
+| 0013B2E0 | 4 | Convert and pack four color channels with the standard 0–255 scale |
+| 00212388 | 79 | Truncate the x87 top to EDX and EAX, then pop it |
+
+Use `TK=../xboxrecomp SDK=../Dependencies/XboxXBE-Recomp python3 tools/arm64/check.py`
+to check the SDK paths after generating the PAL sources. Follow the
+[Metro-City procedure](../../docs/profiling.md) for hardware comparisons.
+Setting `SSX3NX_XBE_NO_LEAVES=1` disables other native helpers too. Compare
+against the previous binary to measure this change in isolation.
+
+### Metro-City measurements
+
+Two temporary builds on a Switch Lite at 1020/384/1331 MHz contained both
+versions of the 24 affected callers. Each group of four renders randomly
+used ABBA or BAAB order. A ran the original calls and B used the local
+register paths. Timing covered the in-game render on the game thread.
+The first group after the briefing was discarded. Each row is a separate
+race, so differences between rows cannot isolate the cost of color packing.
+
+| Baseline calls | Groups | A mean | B mean | Mean saving | Saving in groups averaging ≥11 ms |
+|---|---:|---:|---:|---:|---:|
+| NEON color packing | 992 | 8.931 ms | 8.899 ms | 0.032 ms | 0.083 ms (274 groups) |
+| Scalar color packing | 1,007 | 9.237 ms | 9.190 ms | 0.046 ms | 0.072 ms (362 groups) |
+
+The paired timings show a small reduction in render time. They include
+preemption and can carry queued work between frames. Separate full races
+varied with the route and did not establish a sustained FPS gain.
+
 ## Earlier ARM64 comparison
 
 These pre-link results predate the Switch memory and scheduling changes.
