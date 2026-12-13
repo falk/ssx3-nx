@@ -19,7 +19,7 @@ folder, all translated code and your game data private.
 The platform still uses SSX3NX's patched xboxrecomp kernel, input, audio,
 NV2A and deko3d renderer. The guest bridge copies register state across native
 calls, maps Xbox addresses and yields the guest CPU at loop heads. Of 20,799
-mapped entries, 105 have native overrides or guards and 20 use the previous
+mapped entries, 106 have native overrides or guards and 20 use the previous
 C bodies for guards or translation gaps. Two unresolved references in those
 bodies retain the platform stubs. The SDK checkout needs no changes.
 
@@ -152,13 +152,13 @@ the material and draw callbacks in guest order. The loop rereads the next
 index after drawing and preserves the scheduler check between entries.
 
 For 001EB1D0, `ssx_material` handles matching pipeline state and color.
-It checks all four texture stages and calls the existing binder for each
-change. The translated function handles other materials, unfamiliar getters
-and unsafe inputs. Set `SSX3NX_NATIVE_MATERIAL=0` to switch both loops back
-to the translation while retaining the other native helpers.
+It checks all four texture stages and calls the binder for each change.
+The translated function handles other materials, unfamiliar getters
+and unsafe inputs. Set `SSX3NX_NATIVE_MATERIAL=0` to switch both loops
+and texture binding back to the translation.
 
 After a Switch build, running the SDK ARM64 checks above compares both
-loops with the generated PAL functions. The tests cover 1,024 material
+loops with the generated PAL functions. The tests cover 2,048 material
 cases including texture binds and unbinds, fallback conditions, and
 chains of 1–64 entries with instrumented callbacks.
 
@@ -168,6 +168,32 @@ loops. In 1,012 groups, render time averaged 9.784 ms for A and 9.737 ms
 for B. In the 331 groups averaging at least 11 ms across both paths, the
 means were 11.778 and 11.672 ms. This measures game-thread render time.
 The callbacks still issue the same draws.
+
+## Native texture binding and indexed draws
+
+The PAL texture lookup (00200FC0) and SetTexture (0022FAF0) share one
+native path. It updates guest reference counts, texture state and NV2A
+commands. A final release or ring wrap goes through the original functions.
+
+For indexed draws (00231470), the translation can return to the existing
+native packet writer after 002381C0 flushes pending state. If any check
+fails, execution continues at 0023148D without replaying the flush.
+The ARM64 tests simulate a texture state flush, then compare the packet
+and register results for counts 0–8,192 at all eight word alignments.
+
+Using the same randomized Metro-City procedure on the Lite, A kept
+the previous material loop and clean draw path. B also enabled the
+change listed below. Each row is a different race. Compare A and B
+within a row because the route and workload vary between races.
+
+| Change | Groups | A mean | B mean | Mean saving | Saving in groups averaging ≥11 ms |
+|---|---:|---:|---:|---:|---:|
+| Indexed submission after flush | 1,014 | 7.125 ms | 6.970 ms | 0.155 ms | 0.234 ms (123 groups) |
+| Texture binding | 1,012 | 8.621 ms | 8.466 ms | 0.155 ms | 0.226 ms (223 groups) |
+| Both | 1,013 | 6.201 ms | 5.938 ms | 0.263 ms | 0.479 ms (51 groups) |
+
+The combined saving was 0.270 ms in ABBA order and 0.255 ms in BAAB
+order. The heavy group estimate has a smaller sample and more uncertainty.
 
 ## Earlier ARM64 comparison
 

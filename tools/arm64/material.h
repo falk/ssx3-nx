@@ -1,7 +1,13 @@
 // The generated reference includes the original texture lookup, SetTexture
 // and pushbuffer writes. Unrelated material state changes must fall back.
 #include "xbe/material.h"
+#include "xbe/texture.h"
 #include "material_ref.h"
+
+X86_FUNC(xbe_sub_00200FC0) {
+    if (!ssx_bind_texture(ctx, base))
+        __builtin_trap();
+}
 
 static X86Func* getter_table[] = {xbe_sub_001E0930};
 X86Func* const* x86_icall_table = getter_table;
@@ -105,18 +111,29 @@ static int material_run(MaterialResult& result, int& budget, unsigned j, bool na
         X86_MEMF32(color) = value;
         X86_MEMF32(color + 32) = value;
         uint16_t id = (j & (16 << i)) ? i + 1 : 0xffff;
+        // Exercise ID clamping, missing slots and same-resource rebinds.
+        if (j & 1024 && i == 1 && id == 2)
+            id = 2049;
         X86_MEM16(src + 12 + i * 2) = id;
         X86_MEM16(cache + 12 + i * 2) = j & (1 << i) ? 42 : id;
         uint32_t texture = textures + 32 * i, slot = 0x440000 + 32 * i;
         X86_MEM32(renderer + 0x16f4 + 4 * (i + 1)) = slot;
+        if (j & 1024) {
+            if (i == 1) X86_MEM32(renderer + 0x16f4) = slot;
+            if (i == 2) X86_MEM32(renderer + 0x16f4 + 12) = 0;
+        }
         X86_MEM32(slot + 16) = texture;
         X86_MEM32(texture) = 1;
         X86_MEM32(texture + 4) = j << 8;
         X86_MEM32(texture + 12) = j << 4;
-        X86_MEM32(texture + 16) = j & 256 ? 0x102010 : 0;
+        X86_MEM32(texture + 16) = j & 256 ? 0x07102010 : 0;
         X86_MEM32(texture + 128) = 0x80001;
         if (j & 512)
             X86_MEM32(device + 0xf78 + 4 * i) = texture + 128;
+        if ((j & 1536) == 1536 && i == 3) {
+            X86_MEM32(texture) = 0x80001;
+            X86_MEM32(device + 0xf78 + 4 * i) = texture;
+        }
     }
     if (native) {
         if (!ssx_material(c, base))
@@ -138,12 +155,12 @@ extern "C" int sdk_material() {
     native_leaves = true;
     static MaterialResult expected, actual;
     int budget;
-    for (unsigned i = 0; i < 1024; ++i) {
+    for (unsigned i = 0; i < 2048; ++i) {
         material_run(expected, budget, i, false);
         if (material_run(actual, budget, i, true))
             return 1;
         if (memcmp(&expected, &actual, sizeof actual))
-            return 2 + i;
+            return 2000 + i;
     }
     // Use the last matching material as the starting point for each miss.
     uint8_t* base = ssx_ptr(0);
@@ -182,6 +199,16 @@ extern "C" int sdk_material() {
     if (!declines())
         return 1103;
     native_leaves = true;
+    // A final release or ring wrap must fall back before dropping a reference.
+    X86_MEM32(c.esp + 4) = 1;
+    X86_MEM32(c.esp + 8) = 0;
+    X86_MEM32(0x430000) = 0x80000;
+    if (ssx_bind_texture(c, base) || uint32_t(X86_MEM32(0x430000)) != 0x80000)
+        return 1104;
+    X86_MEM32(0x430000) = 0x80001;
+    X86_MEM32(0x420004) = uint32_t(X86_MEM32(0x420000));
+    if (ssx_bind_texture(c, base) || uint32_t(X86_MEM32(0x430000)) != 0x80001)
+        return 1105;
     static DrawTrace reference, chain;
     for (unsigned n = 1; n <= 64; ++n) {
         draw_run(reference, budget, n, false);

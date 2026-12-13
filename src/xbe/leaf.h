@@ -20,6 +20,28 @@ static inline float* ssx_floats(uint32_t a) {
 extern "C" int ssx_bind_stream(uint32_t, uint32_t*, uint32_t*, uint32_t*);
 extern "C" int ssx_index_packet(uint32_t, uint32_t*, uint32_t*, uint32_t*, void*);
 
+// PAL DrawIndexedVertices has already flushed dirty state at 0023148D.
+// Reuse the clean packet writer only if it won't need to rebind streams.
+// A miss resumes the translation here, without repeating the state flush.
+static inline bool ssx_submit_indices(X86Context& c, uint8_t* base) {
+    const uint32_t sp = c.esp + 24; // saved EBP, two locals, EBX, ESI, EDI
+    if (!native_leaves || c.df || sp < 24 || sp > 0x03fffff0 ||
+        !ssx_ram(c.esi, 36) || uint32_t(X86_MEM32(0x24b0d8)) != c.esi)
+        return false;
+    const uint32_t state = X86_MEM32(0x24ac38);
+    if ((state & 0x3fffffdf) || (!(state & 0x40000000) &&
+        uint32_t(X86_MEM32(c.esi + 28)) != uint32_t(X86_MEM32(c.esi + 32))))
+        return false;
+    if (!ssx_index_packet(sp, &c.eax, &c.ecx, &c.edx, c.mm))
+        return false;
+    c.edi = ssx_stack_load(base, sp - 24);
+    c.esi = ssx_stack_load(base, sp - 20);
+    c.ebx = ssx_stack_load(base, sp - 16);
+    c.ebp = ssx_stack_load(base, sp - 4);
+    c.esp = sp + 16;
+    return true;
+}
+
 // Direct calls keep the SDK's local GPRs and XMM vectors live. Only the
 // x87 stack and status reside in the context. A miss changes no registers.
 template <uint32_t pc>

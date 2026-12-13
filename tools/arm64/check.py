@@ -77,6 +77,7 @@ def material_sources(gen):
     # Link just the translated material and texture path, with traps for
     # state changes, resource destruction and ring wraps outside this test.
     names = {"001EE440", "001EB1D0", "001E0930", "00200FC0", "00201000", "0022FAF0"}
+    names.update({"00231470", "002381C0", "00234EA0"})
     bodies = {}
     for path in gen.glob("x86_recomp.*.cpp"):
         text = path.read_text()
@@ -90,8 +91,22 @@ def material_sources(gen):
     deps = set(re.findall(r"xbe_sub_([0-9A-F]{8})\(", "\n".join(bodies.values())))
     for addr in sorted(names):
         yield f"X86_EXTERN_FUNC(xbe_sub_{addr});"
-    for addr in sorted(deps - names):
+    # Simulate the texture state flush. Require the generated draw to
+    # resume native submission instead of falling through to the slow copy.
+    marker = "if (ssx_submit_indices(ctx, base)) return;"
+    if marker not in bodies["00231470"]:
+        raise SystemExit("Missing native index submission. Run build_switch.sh first.")
+    bodies["00231470"] = bodies["00231470"].replace(marker, marker + " __builtin_trap();")
+    yield """X86_FUNC(xbe_sub_00238140) {
+        X86_MEM32(0x24ac38) = uint32_t(X86_MEM32(0x24ac38)) & ~0x4800u;
+        ctx.esp += 4;
+    }"""
+    for addr in sorted(deps - names - {"00238140"}):
         yield f"X86_FUNC(xbe_sub_{addr}) {{ __builtin_trap(); }}"
+    # Keep the translated lookup on the reference side only.
+    yield "X86_EXTERN_FUNC(ref_bind);"
+    for addr in ("001EB1D0", "00200FC0"):
+        bodies[addr] = bodies[addr].replace("xbe_sub_00200FC0", "ref_bind")
     yield from bodies.values()
 
 

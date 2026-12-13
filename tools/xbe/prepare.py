@@ -46,7 +46,11 @@ for f in [gen/'x86_recomp_shared.h', *gen.glob('*.cpp')]:
         text = re.sub(r'^(\s*X86_PUSHL\(0x1[EF][0-9A-F]{4}u\); )(\{ [^{}\n]*'
                       r'xbe_sub_(00149A80|0013B2E0|00212388)\(ctx, base\); [^{}\n]*\})$',
                       direct, text, flags=re.M)
-        if 'ssx_direct<' in text:
+        # The state call returns with the full register file in ctx.
+        text = re.sub(r'^(\s*X86_PUSHL\(0x23148Du\); \{ [^{}\n]*'
+                      r'xbe_sub_002381C0\(ctx, base\); [^{}\n]*\})$',
+                      r'\1\n\tif (ssx_submit_indices(ctx, base)) return;', text, flags=re.M)
+        if 'ssx_direct<' in text or 'ssx_submit_indices(' in text:
             text = '#include "leaf.h"\n' + text
         # Specialize simple stack-relative word transfers. Match only
         # register operands so no side effects can move across the access.

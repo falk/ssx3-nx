@@ -1,5 +1,8 @@
 // Feed the same fixtures as check.c through the SDK register ABI.
 #include "xbe/leaf.h"
+#ifdef TEST_MATERIAL
+X86_EXTERN_FUNC(xbe_sub_00231470);
+#endif
 
 extern "C" void sdk_draw_math(unsigned pc, uint32_t* regs, void* mm, void* xmm, double* st) {
     native_leaves = true;
@@ -23,6 +26,16 @@ extern "C" void sdk_draw_math(unsigned pc, uint32_t* regs, void* mm, void* xmm, 
 
     case 0x232fc0: ok = ssx_leaf<0x232fc0>(c); break;
     case 0x231470: ok = ssx_leaf<0x231470>(c); break;
+#ifdef TEST_MATERIAL
+    case 0x23148d: {
+        int budget = 100000;
+        c.host = &budget;
+        X86_MEM32(0x24ac38) = uint32_t(X86_MEM32(0x24ac38)) | 0x4800;
+        xbe_sub_00231470(c, ssx_ptr(0));
+        ok = true;
+        break;
+    }
+#endif
     case 0x149a80: {
         // The generated caller holds the authoritative registers locally.
         uint32_t eax = c.eax, esp = c.esp, edx = c.edx;

@@ -1,6 +1,7 @@
 // Adapt the SDK's explicit CPU state to the SSX platform's per-thread state.
 #include "cpu/x86_ops.h"
 #include "material.h"
+#include "texture.h"
 #include <cstdio>
 #include <cstdlib>
 #include <time.h>
@@ -110,6 +111,12 @@ X86_EXTERN_FUNC(__imp__xbe_sub_001EB1D0);
 X86_FUNC(xbe_sub_001EB1D0) {
     if (!native_material || !ssx_material(ctx, base))
         __imp__xbe_sub_001EB1D0(ctx, base);
+}
+
+X86_EXTERN_FUNC(__imp__xbe_sub_00200FC0);
+X86_FUNC(xbe_sub_00200FC0) {
+    if (!native_material || !ssx_bind_texture(ctx, base))
+        __imp__xbe_sub_00200FC0(ctx, base);
 }
 
 X86Func* const* x86_icall_table = nullptr;

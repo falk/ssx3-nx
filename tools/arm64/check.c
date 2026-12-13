@@ -63,7 +63,7 @@ static void run_sdk(unsigned pc)
     /* Legacy fixtures record the published callee frame. The SDK test
      * independently checks that the caller's EBP survived. */
     if (pc == 0x1d720 || pc == 0x1d9d0 || pc == 0x5a5b0 ||
-        pc == 0x149a80 || pc == 0x1e7be0 || pc == 0x231470)
+        pc == 0x149a80 || pc == 0x1e7be0 || pc == 0x231470 || pc == 0x23148d)
         g_ebp = g_seh_ebp = g_esp - 4;
     g_esp = regs[0]; g_eax = regs[1]; g_ecx = regs[2]; g_edx = regs[3];
 }
@@ -382,12 +382,17 @@ static int test_indices(void)
         ST32(0x24d5a0 + 12*i, i == 2 ? 0 : 0x540000 + 16*i);
         ST32(0x540004 + 16*i, 0x81000000 + 64*i);
     }
+#ifdef TEST_MATERIAL
+    const unsigned modes = 3; // reference, clean packet, after state flush
+#else
+    const unsigned modes = 2;
+#endif
     for (unsigned n = 0; n <= 8192; n++)
         for (unsigned pad = 0; pad < 8; pad++) {
             unsigned len = n * 2 + 352;
             uint32_t put0 = 0x500000 + pad * 4;
             uint32_t reg[32] = {0};
-            for (unsigned mode = 0; mode < 2; mode++) {
+            for (unsigned mode = 0; mode < modes; mode++) {
                 memset(&ctx, 0, sizeof ctx);
                 g_esp = 0x610000;
                 g_ebp = g_seh_ebp = 0x620000;
@@ -410,7 +415,7 @@ static int test_indices(void)
                     ref_sub_00231470();
                 else
 #ifdef TEST_SDK
-                    run_sdk(0x231470);
+                    run_sdk(mode == 1 ? 0x231470 : 0x23148d);
 #else
                     sub_00231470();
 #endif
