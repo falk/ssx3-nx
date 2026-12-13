@@ -1,6 +1,7 @@
 """Summarize Switch CPU present intervals from SSX3NX_PACING_STATS=1."""
 
 import argparse
+import re
 from pathlib import Path
 
 
@@ -45,13 +46,43 @@ def report(samples):
             f"{long} at least 25 ms")
 
 
+def headroom(lines, race=False):
+    """Summarize logged windows. CPU and GPU work can overlap."""
+    ready = not race
+    cpu, gpu = [], []
+    for line in lines:
+        if not ready:
+            ready = "briefing: a:200" in line
+            continue
+        split = re.search(r"per frame U ([0-9.]+) R ([0-9.]+)", line)
+        if split:
+            cpu.append(sum(map(float, split.groups())))
+        span = re.search(r"GPU span avg ([0-9.]+) max ([0-9.]+) ms", line)
+        if span:
+            gpu.append(tuple(map(float, span.groups())))
+    if not cpu or not gpu:
+        raise ValueError("need split and GPU span statistics in this window")
+    p90 = sorted(cpu)[(90 * len(cpu) - 1) // 100]
+    avg = sum(a for a, _ in gpu) / len(gpu)
+    peak = max(m for _, m in gpu)
+    spare = 1000 / 60 - p90
+    status = "spare" if spare >= 0 else "over budget"
+    return (f"update + render p90 {p90:.1f} ms over {len(cpu)} windows "
+            f"({abs(spare):.1f} ms {status} at 60 FPS), "
+            f"GPU scene mean {avg:.2f} ms over {len(gpu)} windows, peak {peak:.2f} ms")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs="+", type=Path)
     parser.add_argument("--race", action="store_true", help="start after the block spanning the briefing")
     parser.add_argument("--skip", type=int, default=0, help="skip this many intervals")
     parser.add_argument("--frames", type=int, help="require exactly this many intervals after skipping")
+    parser.add_argument("--headroom", action="store_true",
+                        help="include CPU and GPU window summaries for the entire selected race or log")
     args = parser.parse_args()
+    if args.headroom and (args.skip or args.frames is not None):
+        parser.error("window statistics cannot be sliced by frame number")
     if args.skip < 0 or (args.frames is not None and args.frames <= 0):
         parser.error("--skip must be nonnegative and --frames must be positive")
     for path in args.logs:
@@ -61,6 +92,9 @@ def main():
             if args.frames is not None and len(samples) < args.frames:
                 raise ValueError(f"only {len(samples)} intervals available, need {args.frames}")
             print(path, report(samples[:args.frames]))
+            if args.headroom:
+                with path.open(encoding="utf-8", errors="replace") as log:
+                    print(headroom(log, args.race))
         except (OSError, ValueError) as error:
             parser.error(f"{path} {error}")
 

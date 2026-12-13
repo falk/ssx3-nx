@@ -2,7 +2,7 @@
 
 import unittest
 
-from frame_pacing import intervals, report
+from frame_pacing import headroom, intervals, report
 
 
 def block(values):
@@ -30,6 +30,18 @@ class FramePacingTest(unittest.TestCase):
         self.assertEqual(list(intervals(lines, race=True)), [16667] * 60)
         with self.assertRaisesRegex(ValueError, "briefing"):
             list(intervals(lines[:1], race=True))
+
+    def test_headroom(self):
+        lines = ["per frame U 20 R 30", "briefing: a:200",
+                 "GPU span avg 5.5 max 13.0 ms", "GPU span avg 6.5 max 9.0 ms"]
+        with self.assertRaisesRegex(ValueError, "split"):
+            headroom(lines, race=True)
+        result = headroom(lines + [f"per frame U {i} R 4" for i in range(10)], race=True)
+        self.assertIn("p90 12.0 ms", result)
+        self.assertIn("4.7 ms spare", result)
+        self.assertIn("mean 6.00 ms", result)
+        self.assertIn("peak 13.00 ms", result)
+        self.assertIn("33.3 ms over budget", headroom(lines))
 
     def test_bad_trace(self):
         for tail in ([], [0], [-4], ["bad"], [1, 2]):

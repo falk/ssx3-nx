@@ -16,13 +16,18 @@ nxlink -a "$SWITCH" -s -p ssx3nx60/SSX3NX-dev.nro "$out/SSX3NX.nro" --args \
     RECOMP_AUTONAV=race RECOMP_SKIP_INTRO=1 SSX3NX_BENCH_SECONDS=150 \
     XBOX_SHOW_FPS=1 SSX3NX_SPLIT_STATS=1 SSX3NX_PACING_STATS=1 \
     RECOMP_VKR_STATS=1 >build/bench/race.txt 2>&1
-python3 tools/frame_pacing.py --race build/bench/race.txt
+python3 tools/frame_pacing.py --race --headroom build/bench/race.txt
 ```
 
 Check the clock lines and settings before comparing runs. The test profile
 uses handheld 720p, deko3d, CPU 1020 MHz, GPU 384 MHz and memory 1331 MHz.
 Draw distance is 0.85 with a dynamic minimum of 0.5. MSAA is 1x and HD
 textures are off. Keep the rest of the settings and the route identical.
+
+For a busier race change the route to `RECOMP_AUTONAV=race,event=1`
+for Metro-City. Use `event=2` for Happiness. Record each run separately.
+Autonav starts a race through the menus. The rider and other racers can
+take different paths, so repeat runs before attributing small changes to code.
 
 ## Reading the results
 
@@ -32,8 +37,16 @@ textures are off. Keep the rest of the settings and the route identical.
   number of intervals of at least 25 ms to see drops hidden by the mean.
 - `[SPLIT]` reports game-thread update and render time per frame. A 60 Hz
   frame has 16.67 ms for both and any other work on that thread.
-- `[DEKO]` reports GPU span. CPU and GPU work can overlap.
+- `[DEKO]` measures the GPU scene before the final presentation pass.
+  CPU and GPU work can overlap.
 - `[LOCKWAIT]` reports time spent waiting for graphics buffers.
+
+With `--race --headroom`, the tool uses the split and GPU summaries logged
+after the briefing. It reports the 90th percentile of the roughly one-second
+update plus render averages. The remaining CPU budget must cover all other
+game-thread work. GPU mean gives each reporting window equal weight. The
+peak is the largest individual scene time. Window summaries cannot be
+sliced with `--frames` or `--skip`.
 
 ## Sampling functions
 
