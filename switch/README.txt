@@ -1,0 +1,98 @@
+SSX 3 for Nintendo Switch (SSX3NX)
+==================================
+
+A native Switch port of SSX 3 (PAL Xbox version), built from a static
+recompilation of the game. This build uses deko3d and targets
+1280x720 at 60 FPS. Frame rate varies during play.
+
+This package does NOT contain the game's data. You need your own copy
+of the PAL Xbox disc.
+
+
+WHAT YOU NEED
+-------------
+- A Switch running custom firmware (Atmosphere) with the Homebrew Menu.
+- Your own dump of the PAL Xbox SSX 3 disc: default.xbe and the data folder.
+- About 7.5 GB free on the SD card: ~2.1 GB for the game files, plus ~5.2 GB
+  of emulated Xbox hard disk that the game creates the first time it starts.
+
+
+INSTALLING
+----------
+1. Copy the "switch" folder from this zip to the root of your SD card.
+   You should end up with:
+
+     sdmc:/switch/ssx3nx/SSX3NX.nro
+     sdmc:/switch/ssx3nx/SSX 3 env.txt
+     sdmc:/switch/ssx3nx/README.txt
+
+2. Copy your disc dump into a "game" folder next to it:
+
+     sdmc:/switch/ssx3nx/game/default.xbe
+     sdmc:/switch/ssx3nx/game/data/...
+
+3. Start the Homebrew Menu by opening a game while holding R
+   (title override). Don't use the Album: homebrew started from there
+   doesn't get enough memory to run the game.
+
+4. Pick SSX 3 (SSX3NX). The first start takes a little longer while the
+   emulated hard disk (Partition0-5.img) is created.
+
+
+CONTROLS
+--------
+Riding uses the PS2 layout by default:
+
+  B          jump
+  Y          boost / tweak
+  A          handplant
+  L R ZL ZR  the four grabs
+  X (or -)   reset
+
+Menus use the Nintendo buttons: A to confirm, B to go back.
+
+The on-screen button prompts, the Options > Controller page and the
+loading screens all show the Switch buttons. To use the Xbox layout
+instead, set SSX3NX_PS2_CONTROLS=0 in the settings file.
+
+If you install in a different folder, keep sdmc:/switch/ssx3nx/ available
+for the generated control map and button prompts.
+
+
+SETTINGS
+--------
+"SSX 3 env.txt" holds every setting, with an explanation next to each one.
+Set RECOMP_SKIP_INTRO=2 to skip the long intro.
+Set RECOMP_FPS_OVERLAY=1 to display the frame rate.
+Set RECOMP_FPS30=3 to allow adaptive 30/60 FPS.
+
+The supplied handheld profile requests 1020 MHz CPU, 384 MHz GPU and
+1331.2 MHz memory.
+
+
+SAVES
+-----
+Your saves are stored inside the emulated hard disk, the Partition*.img
+files in sdmc:/switch/ssx3nx/.
+
+  Deleting those files deletes your saves.
+
+Back them up if you reinstall. When updating to a new version, replace
+only SSX3NX.nro (and the settings file if you want the new defaults).
+
+
+IF SOMETHING GOES WRONG
+-----------------------
+- "default.xbe was not found": check the game folder layout in step 2.
+- Black screen, broken textures, odd geometry or crackling audio: section 6
+  (Troubleshooting) of the settings file has one switch per symptom.
+- To report a bug: set RECOMP_LOG_LEVEL=info in the settings file,
+  reproduce the problem, and include sdmc:/switch/ssx3nx/SSX3NX.log.
+
+
+KNOWN ISSUES
+------------
+- This renderer uses the original textures at their base mip level.
+  Optional boost effects, motion blur and CRT processing are disabled.
+- Character select once showed some flickering textures; it hasn't been
+  seen again. If you see it, try SSX3NX_NATIVE_RENDER=0 in the settings file.

@@ -1,0 +1,43 @@
+"""Check pacing summaries against known frame sequences."""
+
+import unittest
+
+from frame_pacing import intervals, report
+
+
+def block(values):
+    return "[PACE] present us " + " ".join(map(str, values))
+
+
+class FramePacingTest(unittest.TestCase):
+    def test_even(self):
+        samples = [16667, 16666, 16667] * 20
+        result = report(intervals([block(samples)]))
+        self.assertIn("60.000 FPS", result)
+        self.assertIn("p99 16.667 ms", result)
+        self.assertIn(" 0 outside", result)
+
+    def test_jitter_at_sixty(self):
+        result = report([8333, 25000, 8334, 25000, 8333, 25000] * 10)
+        self.assertIn("60.000 FPS", result)
+        self.assertIn("p95 25.000 ms", result)
+        self.assertIn(" 60 outside", result)
+        self.assertIn(" 30 at least 25 ms", result)
+
+    def test_race_window(self):
+        lines = [block([33333] * 60), "[AUTONAV] t=32009 briefing: a:200",
+                 block([20000] * 60), block([16667] * 60)]
+        self.assertEqual(list(intervals(lines, race=True)), [16667] * 60)
+        with self.assertRaisesRegex(ValueError, "briefing"):
+            list(intervals(lines[:1], race=True))
+
+    def test_bad_trace(self):
+        for tail in ([], [0], [-4], ["bad"], [1, 2]):
+            with self.assertRaisesRegex(ValueError, "line 2"):
+                list(intervals(["other", block([16667] * 59 + tail)]))
+        with self.assertRaisesRegex(ValueError, "no complete"):
+            report([])
+
+
+if __name__ == "__main__":
+    unittest.main()

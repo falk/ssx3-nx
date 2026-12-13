@@ -1,0 +1,401 @@
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index b730f77..85a3a88 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -25,6 +25,9 @@
+  * <prefix>NNN.bmp, so the result can be looked at without a display.
+  */
+ #include <math.h>
++#if defined(__SWITCH__) && defined(__aarch64__)
++#include <arm_neon.h>
++#endif
+ #include "guest_ptr.h"
+ #include <stdio.h>
+ #include <stdint.h>
+@@ -3255,6 +3258,118 @@ static void fetch_inputs_plan(uint32_t index, float *out)
+     }
+ }
+
++#if defined(__SWITCH__) && defined(__aarch64__)
++/* Convert an indexed batch one attribute at a time. Formats, base pointers
++ * and strides are invariant across the batch. Keep the original routine for
++ * inline payloads, whose bounds are checked separately for each vertex. */
++static int s_columns;
++void nv2a_exec_vertex_columns(int enable) { s_columns = enable; }
++
++static void fetch_rows_plan(const uint16_t *idx, uint32_t rows, float *out, size_t stride,
++                            uint32_t *columns, uint32_t *vecs)
++{
++    const float32x4_t def = {0, 0, 0, 1};
++    for (int k = 0; k < s_fp_n; k++) {
++        const FetchOp *o = &s_fp[k];
++        float *d = out + 4 * o->slot;
++        uint32_t count = rows;
++        if (columns) {
++            /* Preserve a dense row zero for the CPU HUD test. Store
++             * the GPU inputs attribute-major, one copy per constant. */
++            unsigned varying = o->kind != FOP_IMM && o->kind != FOP_ZERO;
++            columns[o->slot] = (*vecs << 1) | varying;
++            if (!varying) count = 1;
++            d = out + stride + 4 * *vecs;
++            *vecs += count;
++        }
++        float *first = d;
++        const uint8_t *base = o->base;
++        size_t step = o->stride;
++        unsigned n = o->n;
++#define EACH_ROW for (uint32_t j = 0; j < count; ++j, d += (columns ? 4 : stride))
++#define SOURCE (base + (size_t)idx[j] * step)
++        switch (o->kind) {
++        case FOP_IMM:
++        case FOP_ZERO: {
++            float32x4_t v = o->kind == FOP_IMM ? vld1q_f32(o->imm) : def;
++            EACH_ROW vst1q_f32(d, v);
++            break;
++        }
++        case FOP_FLOAT:
++            if (n == 4) {
++                EACH_ROW vst1q_f32(d, vld1q_f32((const float *)SOURCE));
++            } else if (n == 3) {
++                EACH_ROW {
++                    const float *p = (const float *)SOURCE;
++                    vst1q_f32(d, vcombine_f32(vld1_f32(p), vld1_lane_f32(p+2, vget_high_f32(def), 0)));
++                }
++            } else if (n == 2) {
++                EACH_ROW vst1q_f32(d, vcombine_f32(vld1_f32((const float *)SOURCE), vget_high_f32(def)));
++            } else {
++                EACH_ROW vst1q_f32(d, vld1q_lane_f32((const float *)SOURCE, def, 0));
++            }
++            break;
++        case FOP_COLOR:
++        case FOP_UB: {
++            /* Unpack to four lanes without reading past a short attribute. */
++            unsigned bytes = o->kind == FOP_COLOR ? 4 : n;
++            uint32x4_t mask = {0, 1, 2, 3};
++            mask = vcltq_u32(mask, vdupq_n_u32(bytes));
++            int32x4_t shift = o->kind == FOP_COLOR ? (int32x4_t){-16,-8,0,-24}
++                                                  : (int32x4_t){0,-8,-16,-24};
++            EACH_ROW {
++                const uint8_t *p = SOURCE;
++                uint32_t x = 0;
++                if (bytes == 4) memcpy(&x, p, 4);
++                else {
++                    if (bytes >= 2) memcpy(&x, p, 2);
++                    else x = p[0];
++                    if (bytes == 3) x |= (uint32_t)p[2] << 16;
++                }
++                uint32x4_t u = vshlq_u32(vdupq_n_u32(x), shift) & vdupq_n_u32(255);
++                float32x4_t v = vcvtq_f32_u32(u) / vdupq_n_f32(255.f);
++                vst1q_f32(d, vbslq_f32(mask, v, def));
++            }
++            break;
++        }
++        case FOP_S16N:
++        case FOP_S16: {
++            uint32x4_t lanes = {0, 1, 2, 3};
++            uint32x4_t mask = vcltq_u32(lanes, vdupq_n_u32(n));
++            EACH_ROW {
++                const int16_t *p = (const int16_t *)SOURCE;
++                int16x4_t u;
++                if (n == 4) u = vld1_s16(p);
++                else {
++                    u = vld1_lane_s16(p, vdup_n_s16(0), 0);
++                    if (n > 1) u = vld1_lane_s16(p+1, u, 1);
++                    if (n > 2) u = vld1_lane_s16(p+2, u, 2);
++                }
++                float32x4_t v = vcvtq_f32_s32(vmovl_s16(u));
++                if (o->kind == FOP_S16N) v /= vdupq_n_f32(32767.f);
++                vst1q_f32(d, vbslq_f32(mask, v, def));
++            }
++            break;
++        }
++        case FOP_PACKED: {
++            const int32x4_t left = {21, 10, 0, 0}, right = {-21, -21, -22, 0};
++            const float32x4_t scale = {1023.f,1023.f,511.f,1.f};
++            EACH_ROW {
++                int32_t x;
++                memcpy(&x, SOURCE, 4);
++                int32x4_t u = vshlq_s32(vshlq_s32(vdupq_n_s32(x), left), right);
++                vst1q_f32(d, vsetq_lane_f32(1.f, vcvtq_f32_s32(u) / scale, 3));
++            }
++            break;
++        }
++        }
++#undef SOURCE
++#undef EACH_ROW
++        if (columns) memcpy(out + 4 * o->slot, first, 16);
++    }
++}
++#endif
++
+ /* Plan the batch (or not): 1 = use fetch_inputs_plan. */
+ static int fetch_plan_begin(const Nv2aVshProgram *p)
+ {
+@@ -3305,35 +3420,56 @@ static int try_backend_vsh(uint32_t n)
+                     idx_on ? "indexed: each distinct vertex uploaded once" : "expanded per index");
+         }
+         if (idx_on && s_backend->draw_vsh_idx && n <= NV_MAX_INDICES) {
+-            static uint32_t gen, stamp[65536], row[65536];
++            /* Each index names one of at most 65536 unique rows.
++             * Pack the generation with the row for a single cache lookup. */
++            static uint32_t gen, rows[65536];
+             size_t stride = (size_t)(p.nin ? p.nin : 1) * 4;
+             uint32_t nu = 0;
+             int plan = fetch_plan_begin(&p);
+-            need = (size_t)n * stride;               /* worst case: all distinct */
++#if defined(__SWITCH__) && defined(__aarch64__)
++            static uint16_t unique[NV_MAX_INDICES];
++            int batch_rows = plan && !s_gpu.inline_active && n >= 12;
++            uint32_t columns[NV_VERTEX_ATTRS] = {0};
++            int packed = batch_rows && s_columns && p.nin && n >= 24;
++#endif
++            need = ((size_t)n + 1) * stride;         /* all distinct plus CPU row zero */
+             if (need > cap) {
+                 free(buf);
+                 cap = need * 2;
+                 buf = (float *)malloc(cap * sizeof *buf);
+                 if (!buf) { cap = 0; return 0; }
+             }
+-            if (++gen == 0) {
+-                memset(stamp, 0, sizeof stamp);
+-                gen = 1;
++            gen += 0x10000u;
++            if (!gen) {
++                memset(rows, 0, sizeof rows);
++                gen = 0x10000u;
+             }
+             for (i = 0; i < n; i++) {
+-                uint32_t v = s_gpu.idx[i];           /* uint16_t: < 65536 */
+-                if (stamp[v] == gen) {
+-                    vmap[i] = row[v];
++                uint32_t v = s_gpu.idx[i], hit = rows[v];
++                if ((hit & 0xffff0000u) == gen) {
++                    vmap[i] = hit & 0xffffu;
+                     continue;
+                 }
+-                stamp[v] = gen;
+-                row[v] = vmap[i] = nu;
++                rows[v] = gen | nu;
++                vmap[i] = nu;
++#if defined(__SWITCH__) && defined(__aarch64__)
++                if (batch_rows)
++                    unique[nu] = (uint16_t)v;
++                else
++#endif
+                 if (plan)
+                     fetch_inputs_plan(v, buf + (size_t)nu * stride);
+                 else
+                     fetch_inputs(v, &p, buf + (size_t)nu * stride);
+                 nu++;
+             }
++#if defined(__SWITCH__) && defined(__aarch64__)
++            if (batch_rows) {
++                p.columns = packed ? columns : NULL;
++                p.column_vecs = 0;
++                fetch_rows_plan(unique, nu, buf, stride, packed ? columns : NULL, &p.column_vecs);
++            }
++#endif
+             backend_target(&t);
+             return s_backend->draw_vsh_idx(&t, s_gpu.prim, buf, nu, vmap, n, &p);
+         }
+@@ -4248,6 +4384,24 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+             fprintf(stderr, "[FTRACE]   m %u:%04X = %08X%c", subch, method,
+                     param, 10);
+     }
++#if defined(__SWITCH__)
++    /* These three state changes precede most terrain and rider draws. */
++    if (subch == 0) {
++        if (method == 0x1ea4) {
++            nv2a_vsh_set_constant_load(param);
++            return;
++        }
++        if (method == 0x1e70) {
++            s_gpu.rc.stage_program = param;
++            return;
++        }
++        if (method == NV097_SET_BEGIN_END && param) {
++            s_gpu.prim = param;
++            s_gpu.idx_count = s_gpu.inline_count = s_gpu.imm_count = 0;
++            return;
++        }
++    }
++#endif
+     if (subch == 0 && method >= NV_TEX_FIRST && method <= NV_TEX_LAST) {
+         tex_stage_method(method, param);
+         return;
+@@ -4760,13 +4914,66 @@ uint32_t nv2a_pb_exec_bulk(uint32_t subch, uint32_t method, int noninc,
+     uint32_t i, k;
+     if (subch != 0 || !s_exec_inited || !n)
+         return 0;
++#if defined(__SWITCH__) && defined(__aarch64__)
++    if (!noninc && s_ftrace != 2 && !(method & 3u)) {
++        /* Four incrementing words set one immediate attribute. Slot
++         * zero can emit a vertex, so leave it to imm_vertex_method. */
++        if (n >= 4 && !(method & 15u) && method >= NV097_SET_VERTEX_DATA4F_M + 16 &&
++            method < NV097_SET_VERTEX_DATA4F_M + 16 * NV_VERTEX_ATTRS) {
++            uint32_t a = (method - NV097_SET_VERTEX_DATA4F_M) / 16;
++            memcpy(s_gpu.imm_attr[a], w, 16);
++            s_gpu.imm_used |= (uint16_t)(1u << a);
++            return 4;
++        }
++        /* Combiner registers are independent contiguous arrays. Stop
++         * at the end of each bank even when the packet crosses banks. */
++        if ((method >= 0x0a60 && method < 0x0ae0) ||
++            (method >= 0x0260 && method < 0x0280) ||
++            (method >= 0x1e40 && method < 0x1e60)) {
++            uint32_t *bank = method < 0x0280 ? s_gpu.rc.alpha_icw :
++                             method < 0x0a80 ? s_gpu.rc.factor0 :
++                             method < 0x0aa0 ? s_gpu.rc.factor1 :
++                             method < 0x0ac0 ? s_gpu.rc.alpha_ocw :
++                             method < 0x0ae0 ? s_gpu.rc.color_icw : s_gpu.rc.color_ocw;
++            uint32_t a = (method >> 2) & 7;
++            k = n < 8 - a ? n : 8 - a;
++            memcpy(bank + a, w, k * 4);
++            return k;
++        }
++        const uint32_t off = NV097_SET_VERTEX_DATA_ARRAY_OFFSET;
++        const uint32_t fmt = NV097_SET_VERTEX_DATA_ARRAY_FORMAT;
++        if (method >= off && method < fmt) {
++            uint32_t a = (method - off) >> 2;
++            k = n < NV_VERTEX_ATTRS - a ? n : NV_VERTEX_ATTRS - a;
++            for (i = 0; i < k; ++i)
++                s_gpu.attr[a+i].offset = dma_resolve(w[i]);
++            return k;
++        }
++        if (method >= fmt && method < fmt + 4 * NV_VERTEX_ATTRS) {
++            uint32_t a = (method - fmt) >> 2;
++            k = n < NV_VERTEX_ATTRS - a ? n : NV_VERTEX_ATTRS - a;
++            for (i = 0; i < k; ++i) {
++                s_gpu.attr[a+i].type = w[i] & 15;
++                s_gpu.attr[a+i].size = (w[i] >> 4) & 15;
++                s_gpu.attr[a+i].stride = (w[i] >> 8) & 255;
++            }
++            return k;
++        }
++        if (method >= NV_TEX_FIRST && method <= NV_TEX_LAST) {
++            k = (NV_TEX_LAST - method) / 4 + 1;
++            if (k > n) k = n;
++            for (i = 0; i < k; ++i)
++                tex_stage_method(method + 4*i, w[i]);
++            return k;
++        }
++    }
++#endif
+     if (method >= 0x0B80 && method < 0x0C00) {          /* TRANSFORM_CONSTANT(i) */
+         /* the constant file has its own load pointer: the method number
+          * only bounds an incrementing run */
+         k = noninc ? n : (0x0C00 - method) / 4;
+         if (k > n) k = n;
+-        for (i = 0; i < k; i++)
+-            nv2a_vsh_constant_word(w[i]);
++        nv2a_vsh_constant_words(w, k);
+         return k;
+     }
+     if (method >= 0x0B00 && method < 0x0B80) {          /* TRANSFORM_PROGRAM(i) */
+@@ -4779,12 +4986,22 @@ uint32_t nv2a_pb_exec_bulk(uint32_t subch, uint32_t method, int noninc,
+     if (!noninc)
+         return 0;
+     if (method == NV097_ARRAY_ELEMENT16) {
++#if defined(__SWITCH__) && defined(__aarch64__)
++        /* Little endian pairs, truncated at the same pair boundary. */
++        if (s_gpu.prim && s_gpu.idx_count < NV_MAX_INDICES) {
++            k = (NV_MAX_INDICES - s_gpu.idx_count) / 2;
++            if (k > n) k = n;
++            memcpy(s_gpu.idx + s_gpu.idx_count, w, k * 4);
++            s_gpu.idx_count += 2*k;
++        }
++#else
+         if (s_gpu.prim)
+             for (i = 0; i < n; i++)
+                 if (s_gpu.idx_count + 2 <= NV_MAX_INDICES) {
+                     s_gpu.idx[s_gpu.idx_count++] = (uint16_t)(w[i] & 0xFFFF);
+                     s_gpu.idx[s_gpu.idx_count++] = (uint16_t)(w[i] >> 16);
+                 }
++#endif
+         return n;
+     }
+     if (method == NV097_INLINE_ARRAY) {
+diff --git a/src/kernel/nv2a_pb_scan.c b/src/kernel/nv2a_pb_scan.c
+index d71ba2b..b257e10 100644
+--- a/src/kernel/nv2a_pb_scan.c
++++ b/src/kernel/nv2a_pb_scan.c
+@@ -386,6 +386,19 @@ uint32_t nv2a_pb_run(uint32_t get_va, uint32_t put_va, volatile uint32_t *get_re
+             continue;
+         }
+         if ((w & 0x00030003u) == 0u) {
++#if defined(__SWITCH__)
++            /* Hot path for single-word packets. GET still points to this
++             * header until the data has been read. Split packets at PUT
++             * retain their method state in the normal walker. */
++            if (((w >> 18) & 0x7ffu) == 1 && s_exec_enabled && !s_survey &&
++                va != put_va && (va & 0x0fffffffu) < 0x04000000u && words < 0x200000u) {
++                nv2a_pb_exec_method((w >> 13) & 7, w & 0x1ffcu,
++                                    *(const uint32_t *)XBOX_HOST(va));
++                va += 4;
++                words++;
++                continue;
++            }
++#endif
+             c_left   = (w >> 18) & 0x7FFu;
+             c_subch  = (w >> 13) & 7u;
+             c_method =  w & 0x1FFCu;
+diff --git a/src/kernel/nv2a_vsh_interp.c b/src/kernel/nv2a_vsh_interp.c
+index 098784e..f4f12c3 100644
+--- a/src/kernel/nv2a_vsh_interp.c
++++ b/src/kernel/nv2a_vsh_interp.c
+@@ -103,6 +103,25 @@ void nv2a_vsh_constant_word(uint32_t word)
+     }
+ }
+
++/* Most uploads are whole float4 registers. Retain the scalar path
++ * for C57 tracing, continuation at a partial word and out-of-range data. */
++void nv2a_vsh_constant_words(const uint32_t *words, uint32_t n)
++{
++    uint32_t count = n >> 2;
++    if (s_const_word == 0 && !(n & 3) && s_const_load < NV2A_VSH_CONSTANTS &&
++        count <= NV2A_VSH_CONSTANTS - s_const_load &&
++        (s_const_load > 57 || s_const_load + count <= 57)) {
++        float *dst = s_const[s_const_load];
++        if (n == 4) memcpy(dst, words, 16);
++        else if (n == 16) memcpy(dst, words, 64);
++        else memcpy(dst, words, n * 4);
++        s_const_load += count;
++        return;
++    }
++    for (uint32_t i = 0; i < n; ++i)
++        nv2a_vsh_constant_word(words[i]);
++}
++
+ void nv2a_vsh_set_constant(uint32_t index, const float v[4])
+ {
+     if (index < NV2A_VSH_CONSTANTS)
+diff --git a/src/kernel/nv2a_vsh_interp.h b/src/kernel/nv2a_vsh_interp.h
+index afee42a..bedcbc5 100644
+--- a/src/kernel/nv2a_vsh_interp.h
++++ b/src/kernel/nv2a_vsh_interp.h
+@@ -42,6 +42,7 @@ void nv2a_vsh_program_word(uint32_t word);            /* _PROGRAM(i)        */
+ void nv2a_vsh_set_start_slot(uint32_t slot);          /* _PROGRAM_START     */
+ void nv2a_vsh_set_constant_load(uint32_t index);      /* _CONSTANT_LOAD     */
+ void nv2a_vsh_constant_word(uint32_t word);           /* _CONSTANT(i)       */
++void nv2a_vsh_constant_words(const uint32_t *words, uint32_t count);
+ void nv2a_vsh_set_cxt_write(uint32_t enable);         /* _CXT_WRITE_EN      */
+ int  nv2a_vsh_cxt_write(void);   /* programs may write c[]: vertex order matters */
+
+@@ -75,7 +76,17 @@ typedef struct {
+     uint32_t nin;
+     uint8_t in_slot[NV2A_VSH_INPUTS];
+     uint32_t hash;                   /* of the program words */
++#ifdef __SWITCH__
++    /* Optional packed columns follow a CPU-readable copy of row zero.
++     * Each descriptor is a vec4 offset shifted left by one, with a
++     * per-vertex stride of zero or one in bit 0. */
++    const uint32_t *columns;
++    uint32_t column_vecs;
++#endif
+ } Nv2aVshProgram;
++#ifdef __SWITCH__
++void nv2a_exec_vertex_columns(int enable);
++#endif
+ int  nv2a_vsh_export(Nv2aVshProgram *p);   /* 0: no program (no FINAL) */
+
+ /* Direct access, for the self-test. */

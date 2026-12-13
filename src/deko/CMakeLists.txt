@@ -1,0 +1,18 @@
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+find_program(UAM uam HINTS "$ENV{DEVKITPRO}/tools/bin" REQUIRED)
+file(GLOB shader_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../vk/shaders/*")
+set(generator "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/build_deko_shaders.py")
+set(shader_profile "${PROJECT_SOURCE_DIR}/src/recomp/gen/deko-shaders.txt")
+set(SSX3_DEKO_PROFILE "${shader_profile}" CACHE FILEPATH "NV2A shader input from scripts/regen.sh or a local trace")
+if(EXISTS "${SSX3_DEKO_PROFILE}")
+    set(profile_args --profile "${SSX3_DEKO_PROFILE}")
+    set(profile_dep "${SSX3_DEKO_PROFILE}")
+else()
+    message(WARNING "No deko3d shader profile. Run scripts/regen.sh to enable GPU specialization.")
+endif()
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/shaders.h"
+    COMMAND "${Python3_EXECUTABLE}" "${generator}" --uam "${UAM}" --out "${CMAKE_CURRENT_BINARY_DIR}" --embed ${profile_args}
+    DEPENDS "${generator}" ${shader_sources} ${profile_dep} VERBATIM)
+add_library(vkr STATIC renderer.c "${CMAKE_CURRENT_BINARY_DIR}/shaders.h")
+target_include_directories(vkr PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" ../vk)
+target_link_libraries(vkr PUBLIC deko3d nx stdc++ m)

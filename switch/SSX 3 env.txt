@@ -1,0 +1,201 @@
+#  =====================================================================
+#   SSX 3 for Nintendo Switch (SSX3NX) -- settings
+#  =====================================================================
+#
+#  One setting per line: NAME=value. A line starting with '#' is ignored,
+#  so to turn a setting on, remove the '#' in front of it.
+#
+#  Native deko3d targets 1280x720 at 60 FPS on Switch Lite.
+#  Actual frame rate varies with the course and the number of riders.
+#
+#  Sections:
+#    1. Controls
+#    2. Picture
+#    3. Performance and clocks
+#    4. Docked / Switch Lite
+#    5. Startup and storage
+#    6. Troubleshooting (only if something looks or sounds wrong)
+#    7. Developer tools (frame-rate display, profilers, logging)
+
+
+#  ---------------------------------------------------------------------
+#   1. CONTROLS
+#  ---------------------------------------------------------------------
+
+# Riding layout. 1 = PS2-style: B jump, Y boost / tweak, A handplant,
+# L / R / ZL / ZR the four grabs, X (or -) reset.
+# 0 = the Xbox layout by button position (A jump and confirm).
+# Menus always use the Nintendo buttons: A confirm, B back.
+SSX3NX_PS2_CONTROLS=1
+
+# On-screen button prompts drawn as Switch buttons. 0 = the original Xbox icons.
+#SSX3NX_BUTTON_ICONS=0
+
+# Options > Controller and the loading screens show a Switch Pro Controller.
+# 0 = the original Xbox controller.
+#SSX3NX_PRO_CONTROLLER=0
+
+# Your own controller picture: put pro_controller.png (PNG with alpha, 4:3,
+# e.g. 880x656) in sdmc:/switch/ssx3nx/icons/.
+
+# "Please don't turn off your Switch" on the saving screens. 0 = the Xbox wording.
+#SSX3NX_SWITCH_TEXT=0
+
+
+#  ---------------------------------------------------------------------
+#   2. PICTURE
+#  ---------------------------------------------------------------------
+
+# Menus at 16:9. 1 = stretched evenly to widescreen, 0 = 4:3 with side bars
+# as the game drew them, 2 = widescreen 3D with the menus kept 4:3.
+RECOMP_WIDESCREEN_MENUS=1
+
+# Native deko3d uses a single 720p sample and the original textures.
+RECOMP_RES=720
+RECOMP_WIDESCREEN=1
+SSX3NX_BOOST_LINES=0
+RECOMP_MSAA=1
+RECOMP_ANISO=0
+RECOMP_HDTEX=0
+RECOMP_CRT=0
+
+
+#  ---------------------------------------------------------------------
+#   3. PERFORMANCE AND CLOCKS
+#  ---------------------------------------------------------------------
+
+# Clock speeds in MHz while the game runs (0 = leave the system's).
+# The game caps CPU requests at 1020 MHz in both handheld and docked modes.
+SSX3NX_CPU_MHZ=1020
+SSX3NX_GPU_MHZ=384
+SSX3NX_MEM_MHZ=1331.2
+
+# 1 = use the clocks above even while sys-clk / Horizon OC is running.
+# 0 = let sys-clk's profile decide. (A .nro runs inside whichever game
+# hosts the Homebrew Menu, so a sys-clk profile made for "SSX 3" never applies.)
+SSX3NX_CLOCK_FORCE=1
+
+# Draw distance stays at 100% of the original Xbox game.
+
+# Rider shadow detail (1 = the original 128x128; higher costs a lot).
+RECOMP_SHADOW_RES=1
+
+# Frame rate. Physics and controls always run at 60 Hz underneath.
+# 3 = adaptive: races at a steady 30, going up to 60 while there is time
+#     for it and dropping straight back to 30 when frames run late.
+# 2 = races always at 30 (the game's own half-rate mode); menus at 60.
+# 0 = target 60 FPS in races. Heavy scenes can still fall short.
+RECOMP_FPS30=0
+# Adaptive tuning: game-thread ms per frame allowed for 60 (of 16.7),
+# seconds of headroom before going up, missed-flip score that drops to 30.
+#SSX3NX_FPS60_WORK=14
+#SSX3NX_FPS60_HOLD=2
+#SSX3NX_FPS60_MISS=1.5
+
+
+#  ---------------------------------------------------------------------
+#   4. DOCKED / SWITCH LITE
+#  ---------------------------------------------------------------------
+
+# Native deko3d keeps the same resolution when docked.
+SSX3NX_DOCK_RES=720
+#SSX3NX_DOCK_CPU_MHZ=1020
+#SSX3NX_DOCK_GPU_MHZ=768
+#SSX3NX_DOCK_MEM_MHZ=1600
+
+
+#  ---------------------------------------------------------------------
+#   5. STARTUP AND STORAGE
+#  ---------------------------------------------------------------------
+
+# Intro movies. 0 = play them all (EA, THX, then the ~3.5-minute DJ Atomika
+# intro). 1 = skip all of them. 2 = EA and THX logos only.
+RECOMP_SKIP_INTRO=0
+
+# Where the game files and the system files live.
+#RECOMP_GAME_DIR=sdmc:/switch/ssx3nx/game
+#RECOMP_SYSTEM_DIR=sdmc:/switch/ssx3nx
+
+# Saves go into the emulated Xbox hard disk (the Partition*.img files, about
+# 5.2 GB created at first boot). This sends them to a plain folder instead.
+#RECOMP_SAVE_DIR=sdmc:/switch/ssx3nx/saves
+
+# Experimental: cap each hard-disk image at this many MB (the game still
+# sees the full size). Not fully tested.
+#SSX3NX_PART_MB=64
+
+
+#  ---------------------------------------------------------------------
+#   6. TROUBLESHOOTING
+#  ---------------------------------------------------------------------
+
+# Textures look wrong or blocky: decode compressed textures on the CPU.
+#RECOMP_TEX_DXT_NATIVE=0
+
+# A texture shows late or wrong for a moment: hash every texture fully.
+#RECOMP_TEX_SAMPLED_HASH=0
+
+# Geometry looks wrong (stretched or missing shapes):
+#RECOMP_VSH_INDEXED=0
+
+# Objects popping out, or wrong colours: run the game's own maths code.
+#SSX3NX_NATIVE_RENDER=0
+
+# Crackling music or speech: keep more audio buffered (ms, default 80).
+#RECOMP_APU_STREAM_CUSHION_MS=120
+
+# Black flashes when leaving an event are hidden (the last frame is held
+# up to 3 s). 0 = show every frame.
+#SSX3NX_TRANSITION_HOLD=0
+
+# GPU work shortcuts (0 = the long way; all give the same result):
+#RECOMP_FETCH_PLAN=0
+#RECOMP_VSH_POS_SLICE=0
+#RECOMP_TEX_INFO_CACHE=0
+#RECOMP_TEX_DECODE_FAST=0
+#RECOMP_PB_RUN_BATCH=0
+#RECOMP_PB_METHOD_TABLE=0
+
+# Choose deko3d or sw for the software rasteriser.
+RECOMP_GPU=deko3d
+
+# Keep texture hashing enabled to avoid missing textures.
+RECOMP_TEX_HASH_SKIP=0
+
+
+#  ---------------------------------------------------------------------
+#   7. DEVELOPER TOOLS
+#  ---------------------------------------------------------------------
+#  All off for play. They write to SSX3NX.log beside the game and cost a
+#  little speed themselves.
+
+# Log detail. warn = only warnings and errors (keeps SD card writes down).
+# info = the full trace a bug report needs. debug / trace = more still.
+RECOMP_LOG_LEVEL=warn
+
+# Frame rate and draw count in the top-left corner of the screen.
+#RECOMP_FPS_OVERLAY=1
+# A frame-rate line in the log once a second.
+#XBOX_SHOW_FPS=1
+
+# Per-core / per-thread load, plus update vs render time in races.
+#SSX3NX_CPU_STATS=1
+# Full-rate deko3d uses display sync. Set 60 to also pace guest flips.
+#RECOMP_FLIP_HZ=60
+# Log 60 successive CPU present intervals in microseconds per line,
+# and every 10 s the measured refresh rate and game clock lock ([VSYNC]).
+#SSX3NX_PACING_STATS=1
+# The game's 60 Hz clock follows the display refresh, one update per
+# frame. Set 0 to run it from the CPU counter as before.
+#SSX3NX_VSYNC_CLOCK=0
+# Return to hbmenu after a timed nxlink run (ignored on normal launches).
+#SSX3NX_BENCH_SECONDS=130
+# Per-draw costs and time spent waiting for presentation.
+#RECOMP_VKR_STATS=1
+# Profiler: the busiest game functions in races, every 10 s. Needs
+# SSX3NX.sym beside the .nro.
+#SSX3NX_GUEST_PROF=1
+# Every menu screen and selection, for a bug report about the menus.
+#RECOMP_UI_TRACE=1
+# Every save-file access, even at warn.
+#RECOMP_SAVE_TRACE=1

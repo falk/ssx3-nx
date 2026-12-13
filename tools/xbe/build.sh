@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Called by build_switch.sh after the SSX platform bindings have been generated.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+sdk=$(realpath "${SDK:-../Dependencies/XboxXBE-Recomp}")
+rev=$(cat tools/xbe/sdk.rev)
+[[ $(git -C "$sdk" rev-parse HEAD) == "$rev" ]] || {
+    echo "Expected falk/XboxXBERecomp at $rev in $sdk" >&2
+    exit 1
+}
+echo "dc81b7e2f3ade5f31e534601d48de6fded6645290e60c705551146bbd10d6e3e  $XBE" | sha256sum -c -
+out="$PWD/build/migrate"
+export JOBS="${SWITCH_JOBS:-10}"
+export PATH="$DEVKITPRO/portlibs/switch/bin:$DEVKITPRO/tools/bin:$DEVKITPRO/devkitA64/bin:$PATH"
+cmake -S "$sdk/tools/recomp" -B "$out/host" -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build "$out/host" -j "$JOBS"
+# Include the actual generator and platform inputs, including local patches.
+key=$({
+    echo "$rev"
+    clang++ --version
+    aarch64-none-elf-gcc -dumpversion
+    sha256sum "$out/host/xbe_recomp" tools/xbe/{prepare.py,bindings.py,config.py,clang.sh} \
+        src/xbe/memory.h src/recomp/gen/recomp_*.c "$sdk"/runtime/cpu/*.h
+} | sha256sum)
+if [[ $(cat "$out/key" 2>/dev/null || true) != "$key" ]] ||
+   [[ $(find "$out/clang" -name '*.o' | wc -l) != 78 ]]; then
+    rm -f "$out/key" "$out"/clang/*.o
+    python3 tools/xbe/prepare.py "$out" "$XBE" "$out/host/xbe_recomp"
+    python3 tools/xbe/bindings.py "$out" "$XBE"
+    bash tools/xbe/clang.sh "$sdk" "$out"
+    echo "$key" >"$out/key"
+fi
+aarch64-none-elf-cmake -S . -B build/sdk-switch -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DXBOXRECOMP_DIR="$TK" -DXBE_DIR="$out" -DXBE_SDK="$sdk" \
+    ${SWITCH_OPTS:-} -DSSX3NX_XBE=ON -DSSX3NX_GUEST_REGS=OFF
+cmake --build build/sdk-switch -j "$JOBS"

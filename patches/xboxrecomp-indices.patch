@@ -1,0 +1,41 @@
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+index bdcbe6e..c2c162c 100644
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -79,6 +79,13 @@ extern int (*nv2a_tex_hash_skip)(uint32_t offset, int cube);
+ /* Trace aid: the current batch's program, constants and vertex inputs. */
+ void nv2a_exec_dump_batch(FILE *f, uint32_t max_vertices);
+
++/* The Switch executor caps an indexed batch at 4096 entries. */
++#ifdef __SWITCH__
++typedef uint16_t Nv2aRowIndex;
++#else
++typedef uint32_t Nv2aRowIndex;
++#endif
++
+ #define NV2A_CLEAR_Z      0x01
+ #define NV2A_CLEAR_STENCIL 0x02
+ #define NV2A_CLEAR_COLOR  0xF0
+@@ -106,7 +113,7 @@ typedef struct {
+      * the batch's i-th vertex. Saves expanding and copying a vertex for
+      * every time an indexed mesh names it. RECOMP_VSH_INDEXED=0: not used. */
+     int  (*draw_vsh_idx)(const Nv2aTarget *t, uint32_t prim, const float *in, uint32_t nu,
+-                         const uint32_t *vmap, uint32_t n, const Nv2aVshProgram *p);
++                         const Nv2aRowIndex *vmap, uint32_t n, const Nv2aVshProgram *p);
+ } Nv2aBackend;
+
+ void nv2a_exec_set_backend(const Nv2aBackend *b);
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 85a3a88..0fdf2f2 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -3412,7 +3412,8 @@ static int try_backend_vsh(uint32_t n)
+          * of a vertex per repeat here, nor a bigger upload there.
+          * RECOMP_VSH_INDEXED=0: the expanded path below. */
+         static int idx_on = -1;
+-        static uint32_t vmap[NV_MAX_INDICES];
++        _Static_assert(NV_MAX_INDICES <= 65536, "dense row indices must fit in 16 bits");
++        static Nv2aRowIndex vmap[NV_MAX_INDICES];
+         if (idx_on < 0) {
+             const char *e = getenv("RECOMP_VSH_INDEXED");
+             idx_on = !(e && *e == '0');
