@@ -57,6 +57,9 @@ def local_sources():
     for name in sorted(needed - {"sub_0005A5B0"}):
         yield f"void {name}_gen(void) {{ put(0x{name[4:]}); __builtin_trap(); }}"
     src = (ROOT / "src/ssx3_overrides.c").read_text()
+    yield "#define log_msg(...) ((void)0)"
+    yield extract(src, "static int list_full(", "extern void sub_000D1EA0_gen")
+    yield "#undef log_msg"
     yield extract(src, "static int drawq_va_ok(", "extern void sub_001EE440_gen")
     yield extract(src, "static inline int64_t ftol2(", "/* thiscall: ecx = float rgba")
     yield extract(src, "extern void sub_001E8C40_gen", "#if defined(__GNUC__)")

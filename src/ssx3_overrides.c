@@ -666,12 +666,33 @@ static int list_full(uint32_t obj, uint32_t count_off, uint32_t cap, const char 
     return 1;
 }
 
+/* The SDK can check capacity without copying the entire CPU state to
+ * the legacy register bank and back for every visited cell or object. */
+int ssx_list_full(uint32_t pc, uint32_t self)
+{
+    switch (pc) {
+    case 0x000D1EA0:
+        return list_full(self, 0x205C, 2048, "205C") || list_full(self, 0x4060, 1024, "4060");
+    case 0x000D1FF0:
+    case 0x000D2490:
+        return list_full(self, 0x205C, 2048, "205C");
+    case 0x000D2060:
+        return list_full(self, 0x706C, 512, "706C");
+    case 0x000D2230:
+        return list_full(self, 0x7A7C, 64, "7A7C");
+    case 0x000D3540:
+        return self >= 0x10000u && (list_full(MEM32(self), 0x54, 512, "54 (cells)") ||
+                                    list_full(MEM32(self), 0x1058, 512, "1058 (cells)"));
+    default:
+        return 0;
+    }
+}
+
 extern void sub_000D1EA0_gen(void);
 
 void sub_000D1EA0(void)
 {
-    uint32_t self = g_ecx;
-    if (list_full(self, 0x205C, 2048, "205C") || list_full(self, 0x4060, 1024, "4060")) {
+    if (ssx_list_full(0x000D1EA0, g_ecx)) {
         g_esp += 12;                  /* ret 8 */
         return;
     }
@@ -682,8 +703,7 @@ extern void sub_000D1FF0_gen(void);
 
 void sub_000D1FF0(void)
 {
-    uint32_t self = g_ecx;
-    if (list_full(self, 0x205C, 2048, "205C")) {
+    if (ssx_list_full(0x000D1FF0, g_ecx)) {
         g_esp += 12;                  /* ret 8 */
         return;
     }
@@ -694,8 +714,7 @@ extern void sub_000D2490_gen(void);
 
 void sub_000D2490(void)
 {
-    uint32_t self = g_ecx;
-    if (list_full(self, 0x205C, 2048, "205C")) {
+    if (ssx_list_full(0x000D2490, g_ecx)) {
         g_esp += 12;                  /* ret 8 */
         return;
     }
@@ -706,8 +725,7 @@ extern void sub_000D2060_gen(void);
 
 void sub_000D2060(void)
 {
-    uint32_t self = g_ecx;
-    if (list_full(self, 0x706C, 512, "706C")) {
+    if (ssx_list_full(0x000D2060, g_ecx)) {
         g_esp += 12;                  /* ret 8 */
         return;
     }
@@ -718,8 +736,7 @@ extern void sub_000D2230_gen(void);
 
 void sub_000D2230(void)
 {
-    uint32_t self = g_ecx;
-    if (list_full(self, 0x7A7C, 64, "7A7C")) {
+    if (ssx_list_full(0x000D2230, g_ecx)) {
         g_esp += 12;                  /* ret 8 */
         return;
     }
@@ -730,9 +747,7 @@ extern void sub_000D3540_gen(void);
 
 void sub_000D3540(void)
 {
-    uint32_t self = g_ecx;
-    if (self >= 0x10000u && (list_full(MEM32(self), 0x54, 512, "54 (cells)")
-        || list_full(MEM32(self), 0x1058, 512, "1058 (cells)"))) {
+    if (ssx_list_full(0x000D3540, g_ecx)) {
         g_esp += 12;                  /* ret 8 */
         return;
     }

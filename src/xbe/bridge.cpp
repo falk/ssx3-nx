@@ -10,6 +10,7 @@ using Host = void (*)();
 extern "C" {
 extern __thread uint32_t g_eax, g_ecx, g_edx, g_ebx, g_esp, g_ebp, g_esi, g_edi;
 extern __thread int g_loop_budget;
+int ssx_list_full(uint32_t, uint32_t);
 int ssx_draw_entry(uint32_t, uint32_t);
 extern __thread uint32_t g_seh_ebp, g_fs_base;
 extern __thread int g_df, g_fp_top;
@@ -85,6 +86,14 @@ static bool native_material;
     extern "C" void name();                                                                                  \
     X86_EXTERN_FUNC(__imp__xbe_sub_##addr);                                                                  \
     X86_FUNC(xbe_sub_##addr) {                                                                               \
+        /* Visibility visitors share the C port's list limits and return with ret 8. */                      \
+        if constexpr (0x##addr == 0xd1ea0 || 0x##addr == 0xd1ff0 || 0x##addr == 0xd2490 ||                   \
+                      0x##addr == 0xd2060 || 0x##addr == 0xd2230 || 0x##addr == 0xd3540) {                   \
+            if (!ssx_list_full(0x##addr, ctx.ecx))                                                           \
+                return __imp__xbe_sub_##addr(ctx, base);                                                     \
+            ctx.esp += 12;                                                                                   \
+            return;                                                                                          \
+        }                                                                                                    \
         /* Validate every chain, but keep the caller's live SDK context. */                                  \
         if constexpr (0x##addr == 0x1ee440) {                                                                \
             if (ssx_draw_entry(ctx.ecx, ssx_stack_load(base, ctx.esp + 4))) {                                \

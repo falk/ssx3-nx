@@ -630,6 +630,27 @@ static int test_draw_chain(void)
     return drawq_entry_ok(ren, entry, &bad, &table) ? 3 : 0;
 }
 
+static int test_list_limits(void)
+{
+    const uint32_t renderer = 0x300000, visitor = 0x310000;
+    const uint32_t cases[][3] = {
+        {0xd1ea0, 0x205c, 2048}, {0xd1ea0, 0x4060, 1024}, {0xd1ff0, 0x205c, 2048},
+        {0xd2490, 0x205c, 2048}, {0xd2060, 0x706c, 512},  {0xd2230, 0x7a7c, 64},
+        {0xd3540, 0x54, 512},    {0xd3540, 0x1058, 512}
+    };
+    ST32(visitor, renderer);
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        uint32_t pc = cases[i][0], count = renderer + cases[i][1], cap = cases[i][2];
+        uint32_t self = pc == 0xd3540 ? visitor : renderer;
+        ST32(count, cap - 1);
+        if (ssx_list_full(pc, self)) return 1 + 2*i;
+        ST32(count, cap);
+        if (!ssx_list_full(pc, self)) return 2 + 2*i;
+        ST32(count, 0);
+    }
+    return 0;
+}
+
 static void check(int result, unsigned group)
 {
     if (!result)
@@ -643,6 +664,7 @@ void _start(void)
     g_guest_tsr = &ctx;
     for (unsigned i = 0; i < 4096; i++)
         g_xbox_pagemap[i] = (uintptr_t)ram;
+    check(test_list_limits(), 13);
     check(test_draw_chain(), 11);
     check(test_math(), 1);
     check(test_draw(), 2);
