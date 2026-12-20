@@ -166,11 +166,10 @@ RECOMP_TEX_HASH_SKIP=0
 #  ---------------------------------------------------------------------
 #   7. DEVELOPER TOOLS
 #  ---------------------------------------------------------------------
-#  All off for play. They write to SSX3NX.log beside the game and cost a
-#  little speed themselves.
+#  Release builds send diagnostics to the PC with nxlink -s and never
+#  write logs to the SD card. Local Debug and Profile builds write SSX3NX.log.
 
-# Log detail. warn = only warnings and errors (keeps SD card writes down).
-# info = the full trace a bug report needs. debug / trace = more still.
+# Log detail. warn = warnings and errors. info, debug and trace add detail.
 RECOMP_LOG_LEVEL=warn
 
 # Frame rate and draw count in the top-left corner of the screen.
@@ -178,6 +177,9 @@ RECOMP_LOG_LEVEL=warn
 # A frame-rate line in the log once a second.
 #XBOX_SHOW_FPS=1
 
+# Debug and Profile builds only. Write game_state.txt on SD for external test tools.
+# In any build, set 0 to disable the state monitor.
+#RECOMP_GAME_STATE=1
 # Per-core / per-thread load, plus update vs render time in races.
 #SSX3NX_CPU_STATS=1
 # Full-rate deko3d uses display sync. Set 60 to also pace guest flips.

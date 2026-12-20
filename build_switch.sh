@@ -5,7 +5,7 @@
 #   XBE=/c/SSX3/default.xbe ./build_switch.sh
 #
 # Runs on Linux or Windows (build_switch.bat, through MSYS2) with Docker
-# (Docker Desktop on Windows). The Switch toolchain is the ssx3nx-build image:
+# (Docker Desktop on Windows). The Switch toolchain is the ssx3nx-build:deko3d image:
 # devkitpro/devkita64 plus glslangValidator (Dockerfile), built on first use.
 # Set DEVKITPRO instead to use an installed devkitPro and skip Docker.
 #
@@ -18,8 +18,10 @@
 #   SWITCH_JOBS  files compiled at once (default: every core). The generated
 #                files take a few GB of memory each: lower it if Docker runs
 #                short of memory, e.g. SWITCH_JOBS=4.
-#   SWITCH_OPTS  extra CMake options kept by the build folder,
+#   SWITCH_OPTS  extra CMake options (cached by the legacy build),
 #                e.g. SWITCH_OPTS="-DSSX3_DEKO3D=OFF -DSSX3_VULKAN=ON".
+#                Use -DSSX3NX_PROFILE=ON for SD logs at release optimization
+#                or -DCMAKE_BUILD_TYPE=Debug for a debug build.
 #   SKIP_REGEN=1 do not run scripts/regen.sh even when src/recomp/gen is missing.
 #
 # Result: dist/switch/ssx3nx/SSX3NX.nro. Copy that folder to sdmc:/switch/ with
@@ -39,9 +41,9 @@ NATIVE=0
 if [ "$NATIVE" = 0 ]; then
     command -v docker >/dev/null 2>&1 || { echo "Needs Docker or an installed devkitPro (DEVKITPRO=...)."; exit 1; }
     docker info >/dev/null 2>&1 || { echo "Docker is not running: start Docker Desktop and try again."; exit 1; }
-    if ! docker image inspect ssx3nx-build >/dev/null 2>&1; then
-        echo "   building the ssx3nx-build image (once)"
-        docker build -t ssx3nx-build - < Dockerfile
+    if ! docker image inspect ssx3nx-build:deko3d >/dev/null 2>&1; then
+        echo "   building the ssx3nx-build:deko3d image (once)"
+        docker build -t ssx3nx-build:deko3d - < Dockerfile
     fi
 fi
 # The toolkit checkout next to this repo (scripts/setup.sh makes it).
@@ -50,11 +52,11 @@ if [[ $NATIVE == 1 && $(uname -s) == Linux ]]; then
 fi
 if [[ ${SSX3NX_XBE:-0} == 1 ]]; then
     [[ $NATIVE == 1 ]] || { echo "SDK builds require native devkitPro"; exit 1; }
-    for dir in build/xboxrecomp ../xboxrecomp ../SSX3NX/build/xboxrecomp; do
+    for dir in build/xboxrecomp ../xboxrecomp; do
         if [[ -f $dir/CMakeLists.txt ]]; then TK=${TK:-$(realpath "$dir")}; break; fi
     done
     if [[ -z ${XBE:-} ]]; then
-        for file in ../SSX3/default.xbe disk/SSX3/default.xbe ../SSX3NX/build/ssx3-game/default.xbe; do
+        for file in ../SSX3/default.xbe disk/SSX3/default.xbe build/ssx3-game/default.xbe; do
             if [[ -f $file ]]; then XBE=$(realpath "$file"); break; fi
         done
     fi
@@ -70,6 +72,8 @@ grep -q "XBOX_PAGEMAP" "$TK/src/kernel/guest_ptr.h" ||
 grep -q "Nv2aRowIndex" "$TK/src/kernel/nv2a_backend.h" ||
     { echo "Run TK=\"$TK\" bash scripts/setup.sh to update the Switch toolkit."; exit 1; }
 grep -q "nv2a_exec_vertex_raw" "$TK/src/kernel/nv2a_vsh_interp.h" ||
+    { echo "Run TK=\"$TK\" bash scripts/setup.sh to update the Switch toolkit."; exit 1; }
+grep -q 'defined(SSX3NX_SD_LOGGING)' "$TK/src/kernel/kernel_thunks.c" ||
     { echo "Run TK=\"$TK\" bash scripts/setup.sh to update the Switch toolkit."; exit 1; }
 
 if [[ ${SSX3NX_XBE:-0} == 1 ]] && ! grep -q ssx_exec_patch "$TK/src/kernel/nv2a_pb_exec.c"; then
@@ -87,6 +91,7 @@ echo "== [1/4] toolkit: $TK"
 echo "== [2/4] translated game code"
 PY="${PY:-}"
 if [ -z "$PY" ] && [ "$ON_WINDOWS" = 1 ]; then PY="${MINGW_PREFIX:-/ucrt64}/bin/python.exe"; fi
+if [ -z "$PY" ] && [ -x "$TK/.venv/bin/python" ]; then PY="$TK/.venv/bin/python"; fi
 PY="${PY:-python3}"
 if [ -n "$(ls src/recomp/gen/*.c 2>/dev/null)" ]; then
     if ! grep -q '^void sub_00231470_gen(void)' src/recomp/gen/recomp_[0-9]*.c; then
@@ -140,7 +145,7 @@ else
     DOCKER_NVK=(); NVK_ARG=""
     if [ -n "$NVK_M" ]; then DOCKER_NVK=(-v "$NVK_M:/opt/nvk:ro"); NVK_ARG="-DNVK_SDK=/opt/nvk"; fi
     docker run --rm "${USER_ARGS[@]}" ${DOCKER_NVK[@]+"${DOCKER_NVK[@]}"} \
-        -v "$MOUNT:/src" -v "$TK_M:/xboxrecomp" -w /src ssx3nx-build bash -c "
+        -v "$MOUNT:/src" -v "$TK_M:/xboxrecomp" -w /src ssx3nx-build:deko3d bash -c "
         set -e
         [ -f $BUILD/CMakeCache.txt ] || /opt/devkitpro/portlibs/switch/bin/aarch64-none-elf-cmake \
             -S /src -B $BUILD -G Ninja -DXBOXRECOMP_DIR=/xboxrecomp $NVK_ARG $CONFIGURE_ARGS

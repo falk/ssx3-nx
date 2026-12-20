@@ -4,7 +4,7 @@
 #                  target-independent, so it is compiled on the build host)
 #   python3-*      lets scripts/regen.sh run inside the container too
 #
-#   docker build -t ssx3nx-build .
+#   docker build -t ssx3nx-build:deko3d .
 FROM devkitpro/devkita64
 
 RUN dkp-pacman -S --needed --noconfirm uam deko3d

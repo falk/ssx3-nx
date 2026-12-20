@@ -14,7 +14,7 @@
 #define SSX3NX_DEFAULT_DIR "sdmc:/switch/ssx3nx"
 
 void nx_set_args(int argc, char **argv);
-/* Log to <nro dir>/SSX3NX.log (or nxlink), "SSX 3 env.txt" into the
+/* Log to nxlink (or SD in Debug and Profile builds), "SSX 3 env.txt" into the
  * environment, abort handler, applet-mode check, clocks, the game thread on
  * core 0, romfs. Call first thing in main(). */
 void nx_host_init(void);

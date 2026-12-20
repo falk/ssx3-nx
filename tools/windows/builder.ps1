@@ -44,7 +44,9 @@ function Test-Msys { (Test-Path $Bash) -and (Test-Path $Python) }
 function Test-DockerInstalled { [bool](Get-Command docker.exe -ErrorAction SilentlyContinue) }
 function Test-Toolkit {
     $h = Join-Path $Toolkit "src\kernel\nv2a_backend.h"
-    (Test-Path $h) -and [bool](Select-String -LiteralPath $h -Pattern "Nv2aRowIndex" -Quiet)
+    $log = Join-Path $Toolkit "src\kernel\kernel_thunks.c"
+    (Test-Path $h) -and [bool](Select-String -LiteralPath $h -Pattern "Nv2aRowIndex" -Quiet) -and
+        (Test-Path $log) -and [bool](Select-String -LiteralPath $log -Pattern "SSX3NX_SD_LOGGING" -Quiet)
 }
 function Test-Nro { Test-Path $Nro }
 
@@ -184,7 +186,7 @@ function Task-Setup {
     Start-Docker
 
     Say "== [3/4] the Switch compiler (about 3 GB the first time)"
-    if ((Run-Bash "docker image inspect ssx3nx-build >/dev/null 2>&1 || docker build -t ssx3nx-build - < Dockerfile") -ne 0) {
+    if ((Run-Bash "docker image inspect ssx3nx-build:deko3d >/dev/null 2>&1 || docker build -t ssx3nx-build:deko3d - < Dockerfile") -ne 0) {
         Fail "the Switch compiler (devkitpro/devkita64) could not be downloaded."
     }
     Say "   the Switch compiler is ready"

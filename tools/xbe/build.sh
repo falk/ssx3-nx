@@ -40,7 +40,10 @@ if [[ $(cat "$out/key" 2>/dev/null || true) != "$key" ]] ||
     bash tools/xbe/clang.sh "$sdk" "$out"
     echo "$key" >"$out/key"
 fi
-aarch64-none-elf-cmake -S . -B build/sdk-switch -G Ninja -DCMAKE_BUILD_TYPE=Release \
+# Collecting a profile opts into logging. Applying a saved profile is a normal release.
+profile=OFF
+if [[ ${XBE_SAMPLE_PROFILE:-} == collect ]]; then profile=ON; fi
+aarch64-none-elf-cmake -S . -B build/sdk-switch -G Ninja -DCMAKE_BUILD_TYPE=Release -DSSX3NX_PROFILE="$profile" \
     -DXBOXRECOMP_DIR="$TK" -DXBE_DIR="$out" -DXBE_SDK="$sdk" \
     ${SWITCH_OPTS:-} -DSSX3NX_XBE=ON -DSSX3NX_GUEST_REGS=OFF
 cmake --build build/sdk-switch -j "$JOBS"

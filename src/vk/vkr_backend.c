@@ -160,9 +160,20 @@ static void gl_record(uint32_t prim, uint32_t n, const Nv2aVshOutput *v, int off
         if (p[3] > d->w1) d->w1 = p[3];
     }
 }
+
+static FILE *trace_output(const char *path)
+{
+#if defined(__SWITCH__) && !defined(SSX3NX_SD_LOGGING)
+    (void)path;
+    return stderr;  /* nxlink only, never a trace on the SD card */
+#else
+    return fopen(path, "w");
+#endif
+}
+
 static void gl_dump(const char *path, unsigned f0, unsigned f1)
 {
-    FILE *f = fopen(path, "w");
+    FILE *f = trace_output(path);
     unsigned h = s_gl_head, i;
     if (!f) return;
     for (i = h > GL_RING ? h - GL_RING : 0; i < h; i++) {
@@ -173,7 +184,8 @@ static void gl_dump(const char *path, unsigned f0, unsigned f1)
                 d->frame, d->ord, d->off ? "off" : "main", d->vsh ? " gpu" : "", d->prim, d->n, d->tex,
                 d->x0, d->x1, d->y0, d->y1, d->w0, d->w1);
     }
-    fclose(f);
+    if (f != stderr)
+        fclose(f);
 }
 #define GL_BW 160
 #define GL_BH 120
@@ -984,9 +996,7 @@ static void trace_black(uint32_t prim, const Nv2aVshOutput *v, uint32_t n, const
         const char *e = getenv("RECOMP_VKR_TRACE_BLACK");
         s_tblack_init = 1;
         s_tblack = e ? atoi(e) : 0;
-        /* Its own buffered file: thousands of lines through stderr took
-         * seconds per draw. */
-        if (s_tblack && !(s_tbf = fopen("vkr_black.txt", "w")))
+        if (s_tblack && !(s_tbf = trace_output("vkr_black.txt")))
             s_tblack = 0;
         if (s_tblack > 0 && !(s_tbpx = (uint32_t *)malloc((size_t)s_w * s_h * 4)))
             s_tblack = 0;

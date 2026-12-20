@@ -29,13 +29,14 @@ git clone https://github.com/falk/ssx3-nx.git
 cd ssx3-nx
 ```
 
-The game folder can live elsewhere if you point `XBE=/path/to/default.xbe` at it.
+Set `XBE=/path/to/default.xbe` to select a different location. The native SDK builder also checks
+`disk/SSX3/default.xbe` and `build/ssx3-game/default.xbe` in this checkout.
 
 ## 2. Set up the toolkit (once)
 
-The setup script clones xboxrecomp v0.13.1 next to the repo and applies the runtime, Switch, race and index patches
-in order. Run it again when upgrading from a previous Switch build. It adds `patches/xboxrecomp-race.patch` and `patches/xboxrecomp-indices.patch`
-to a compatible Switch checkout and reports conflicts if you have local edits.
+The setup script clones xboxrecomp v0.13.1 and applies the runtime, Switch, race, index,
+pacing, terrain and logging patches. Run it again when upgrading from a previous build.
+It applies missing patches to a compatible checkout and reports conflicts with local edits.
 
 ```bash
 bash scripts/setup.sh
@@ -78,10 +79,26 @@ The script translates your `default.xbe` to C (a few minutes, only the first tim
 |---|---|
 | `XBE=/path/to/default.xbe` | Your game's `default.xbe`, if it isn't in `../SSX3/`. |
 | `SWITCH_JOBS=4` | Compile fewer files at once. The translated game code takes a few GB of memory per file: use this if Docker runs short of memory. |
-| `SWITCH_OPTS="..."` | Extra CMake options, kept by the build folder. |
+| `SWITCH_OPTS="..."` | Extra CMake options. The legacy build folder keeps these settings. |
 | `TK=/path/to/xboxrecomp` | The toolkit, if it isn't next to the repo. |
 
 In PowerShell, set these as `$env:SWITCH_JOBS = "4"`.
+
+### Switch logging
+
+SD logging is off in default, Release and RelWithDebInfo builds. For live logs on a PC use `nxlink -s`.
+Use `SWITCH_OPTS="-DCMAKE_BUILD_TYPE=Debug"` or `SWITCH_OPTS="-DCMAKE_BUILD_TYPE=Profile"` for SD logs.
+`SWITCH_OPTS="-DSSX3NX_PROFILE=ON"` also enables profiling logs in an optimized build.
+To return to normal release settings use `SWITCH_OPTS="-DCMAKE_BUILD_TYPE=Release -DSSX3NX_PROFILE=OFF"`.
+
+Local Debug and Profile launches write `SSX3NX.log` beside the NRO. In these builds, set
+`RECOMP_GAME_STATE=1` to write the optional state file ten times per second. Collecting an
+SDK sample profile enables SD logging. Applying a saved sample profile keeps Release quiet.
+
+After translation, run `python3 tools/test_switch_logging.py dist/switch/ssx3nx/SSX3NX.nro`
+to check the packaged Release build and cross-compile the log writers in each configuration.
+Set `SDK` to the pinned checkout after an SDK build. Leave it unset to test the legacy build.
+Set `TK` to select the patched toolkit if you have several checkouts.
 
 ### Shader compilation
 

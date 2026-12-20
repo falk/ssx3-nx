@@ -86,8 +86,12 @@ IF SOMETHING GOES WRONG
 - "default.xbe was not found": check the game folder layout in step 2.
 - Black screen, broken textures, odd geometry or crackling audio: section 6
   (Troubleshooting) of the settings file has one switch per symptom.
-- To report a bug: set RECOMP_LOG_LEVEL=info in the settings file,
-  reproduce the problem, and include sdmc:/switch/ssx3nx/SSX3NX.log.
+- When reporting a bug, include the build version, the steps to reproduce
+  the problem and what happened. Release builds do not write logs to SD.
+  Developers can capture diagnostics on a PC with nxlink -s. Debug and
+  profile builds write SD logs when launched from the homebrew menu.
+  Build with SWITCH_OPTS="-DSSX3NX_PROFILE=ON" for profiling, then use
+  SWITCH_OPTS="-DSSX3NX_PROFILE=OFF -DCMAKE_BUILD_TYPE=Release" to reset.
 
 
 KNOWN ISSUES

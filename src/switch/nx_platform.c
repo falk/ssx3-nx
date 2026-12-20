@@ -8,7 +8,7 @@
  * (MIT, https://github.com/sp00nznet/flatout2-sw, src/switch_nx.c).
  *
  * Paths: everything sits beside the .nro, sdmc:/switch/ssx3nx/ by default:
- *   SSX3NX.log          the log (stdout + stderr)
+ *   SSX3NX.log          Debug and Profile builds only (stdout + stderr)
  *   SSX 3 env.txt       KEY=VALUE settings, loaded into the environment
  *   game/               the PAL rip (default.xbe + data/)
  *   Partition0-5.img    the emulated hard disk (created at first boot)
@@ -439,14 +439,43 @@ void xbox_switch_message_box(const char *text, const char *caption)
 
 /* ── Log ────────────────────────────────────────────────────────────
  *
- * stdout and stderr both write to SSX3NX.log beside the .nro. A file on the
+ * Release builds only send logs over nxlink. Local Debug and Profile builds
+ * write stdout and stderr to SSX3NX.log beside the .nro. A file on the
  * SD card only grows on the card when its data is committed, and a program
  * the system stops leaves nothing it has not committed: the first lines (the
  * start, where a port fails first) are written and committed one by one.
- * After that, lines collect in memory and a thread writes and commits them
- * four times a second, so the game never waits on the card. */
+ * Once gameplay begins, or after LOG_SYNC_EACH writes, the log thread
+ * takes over the regular writes and commits four times a second. */
 static int s_log_fd = -1;
-static volatile unsigned s_log_writes;
+static bool s_log_socket;
+
+/* Blocking for each individual nxlink write extends the frame being
+ * measured (especially the multi-part lock report). Batch benchmark
+ * output through the same log thread as SD. Keep live crash debugging
+ * unbuffered. This runs before nx_env_args, so read the launch args. */
+static bool timed_run(void)
+{
+    static const char key[] = "SSX3NX_BENCH_SECONDS=";
+    for (int i = s_argc - 1; i > 0; --i)
+        if (s_argv[i] && !strncmp(s_argv[i], key, sizeof key - 1))
+            return atoi(s_argv[i] + sizeof key - 1) > 0;
+    return false;
+}
+
+/* A stream socket can accept only part of a log block. */
+static void log_send(const char *p, size_t left)
+{
+    while (left && s_log_fd >= 0) {
+        ssize_t n = write(s_log_fd, p, left);
+        if (n <= 0)
+            break;
+        p += n;
+        left -= n;
+    }
+}
+
+extern volatile int g_ssx3_event_entries;   /* game_state.c, includes free rides */
+static unsigned s_log_writes;
 #define LOG_SYNC_EACH 1500
 #define LOG_BUF_SIZE (256 * 1024)
 static char s_log_buf[LOG_BUF_SIZE];
@@ -456,7 +485,7 @@ static Mutex s_log_mx;
 static void log_flush(void)
 {
     mutexLock(&s_log_mx);
-    if (s_log_len && s_log_fd >= 0) write(s_log_fd, s_log_buf, s_log_len);
+    log_send(s_log_buf, s_log_len);
     s_log_len = 0;
     mutexUnlock(&s_log_mx);
 }
@@ -464,17 +493,19 @@ static void log_flush(void)
 static ssize_t log_write_r(struct _reent *r, void *fd, const char *ptr, size_t len)
 {
     (void)r; (void)fd;
-    if (s_log_writes < LOG_SYNC_EACH) {
+    mutexLock(&s_log_mx);
+    if (!s_log_socket && s_log_writes < LOG_SYNC_EACH && !g_ssx3_event_entries) {
         ssize_t n = write(s_log_fd, ptr, len);
-        if (s_log_writes++ < LOG_SYNC_EACH) fsync(s_log_fd);
+        s_log_writes++;
+        fsync(s_log_fd);
+        mutexUnlock(&s_log_mx);
         return n < 0 ? 0 : n;
     }
-    mutexLock(&s_log_mx);
     if (s_log_len + len > LOG_BUF_SIZE) {      /* full: write it out here */
-        if (s_log_len) write(s_log_fd, s_log_buf, s_log_len);
+        log_send(s_log_buf, s_log_len);
         s_log_len = 0;
     }
-    if (len > LOG_BUF_SIZE) write(s_log_fd, ptr, len);
+    if (len > LOG_BUF_SIZE) log_send(ptr, len);
     else { memcpy(s_log_buf + s_log_len, ptr, len); s_log_len += len; }
     mutexUnlock(&s_log_mx);
     return (ssize_t)len;
@@ -488,14 +519,14 @@ static int log_fsync_r(struct _reent *r, void *fd)
     (void)r; (void)fd;
     for (tries = 0; tries < 50; tries++) {
         if (mutexTryLock(&s_log_mx)) {
-            if (s_log_len && s_log_fd >= 0) write(s_log_fd, s_log_buf, s_log_len);
+            log_send(s_log_buf, s_log_len);
             s_log_len = 0;
             mutexUnlock(&s_log_mx);
             break;
         }
         svcSleepThread(1000000LL);
     }
-    return s_log_fd >= 0 ? fsync(s_log_fd) : 0;
+    return !s_log_socket && s_log_fd >= 0 ? fsync(s_log_fd) : 0;
 }
 
 static const devoptab_t s_log_dev = { .name = "log", .write_r = log_write_r, .fsync_r = log_fsync_r };
@@ -504,7 +535,7 @@ static void on_exit_log(void)
 {
     printf("[SSX3NX] exit\n");
     log_flush();
-    if (s_log_fd >= 0) fsync(s_log_fd);
+    if (!s_log_socket && s_log_fd >= 0) fsync(s_log_fd);
     xbox_log_commit();
 }
 
@@ -520,23 +551,25 @@ void userAppExit(void)
     xbox_switch_fs_quiesce(500);
     s_log_stop = 1;                     /* log_sync_thread: no more SD writes */
     xbox_log_commit();
+    if (s_log_fd < 0)
+        return;
     mutexLock(&s_log_mx);
-    if (s_log_len && s_log_fd >= 0) write(s_log_fd, s_log_buf, s_log_len);
+    log_send(s_log_buf, s_log_len);
     s_log_len = 0;
     fd = s_log_fd;
     s_log_fd = -1;                      /* later lines: dropped, not a write to a gone device */
     mutexUnlock(&s_log_mx);
-    if (fd >= 0) { fsync(fd); close(fd); }
+    if (fd >= 0) {
+        if (!s_log_socket) fsync(fd);
+        close(fd);
+    }
 }
 
 /* Above the game's threads: a pthread gets the lowest priority, and with the
  * game keeping cores 0-2 busy it may never run. It sleeps nearly always. */
 static void log_sync_thread(void *arg)
 {
-    (void)arg;
-    /* Automated nxlink runs can return to hbmenu without killing the host. */
-    const char *limit = __nxlink_host.s_addr ? getenv("SSX3NX_BENCH_SECONDS") : NULL;
-    int seconds = limit ? atoi(limit) : 0;
+    int seconds = (int)(intptr_t)arg;
     uint64_t stop = seconds > 0 ? armGetSystemTick() + (uint64_t)seconds * armGetSystemTickFreq() : 0;
     for (;;) {
         svcSleepThread(250000000LL);
@@ -547,7 +580,7 @@ static void log_sync_thread(void *arg)
             exit(0);
         }
         log_flush();
-        if (s_log_fd >= 0) fsync(s_log_fd);
+        if (!s_log_socket && s_log_fd >= 0) fsync(s_log_fd);
         xbox_log_commit();
     }
 }
@@ -560,8 +593,7 @@ static void on_abort(int sig)
     fprintf(stderr, "\n[SSX3NX] stopped (abort)\n");
     fflush(stderr);
     fsync(STDERR_FILENO);
-    xbox_switch_message_box("The game stopped with an error.\n\n"
-                            "  SSX3NX.log, in the same folder as the game, says where.", "SSX 3");
+    xbox_switch_message_box("The game stopped with an error.", "SSX 3");
     signal(SIGABRT, SIG_DFL);
     _exit(1);
 }
@@ -572,14 +604,20 @@ void nx_host_init(void)
 {
     char path[600];
 
-    /* Output to a PC when started with nxlink (nxlink -s); otherwise to
-     * SSX3NX.log beside the game from the very start, unbuffered, so a run
-     * that stops early still leaves a trace. */
+    /* Leave libnx's default streams alone on a local release launch.
+     * In particular, never rotate or truncate logs left by a diagnostic build. */
     mutexInit(&s_log_mx);
     if (__nxlink_host.s_addr) {
         socketInitializeDefault();
-        nxlinkStdio();
-    } else {
+        if (timed_run()) {
+            s_log_socket = true;
+            s_log_fd = nxlinkConnectToHost(false, false);
+        } else {
+            nxlinkStdio();
+        }
+    }
+#if defined(SSX3NX_SD_LOGGING)
+    else {
         /* the previous run's log is kept as SSX3NX.prev.log: a crash is
          * usually followed by a boot that would overwrite its log */
         {
@@ -590,24 +628,28 @@ void nx_host_init(void)
             rename(path, prev);
         }
         s_log_fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
-        if (s_log_fd >= 0) {
-            devoptab_list[STD_OUT] = &s_log_dev;
-            devoptab_list[STD_ERR] = &s_log_dev;
-            setvbuf(stdout, NULL, _IONBF, 0);
-            setvbuf(stderr, NULL, _IONBF, 0);
-        }
+    }
+#endif
+    if (s_log_fd >= 0) {
+        devoptab_list[STD_OUT] = &s_log_dev;
+        devoptab_list[STD_ERR] = &s_log_dev;
+        setvbuf(stdout, NULL, _IONBF, 0);
+        setvbuf(stderr, NULL, _IONBF, 0);
     }
     printf("SSX 3 (SSX3NX) starting: %s\n", s_argv0);
     nx_env_load();
     if (__nxlink_host.s_addr)
         nx_env_args();
-    {
+    /* The settings file can also request a timed run with ordinary nxlinkStdio. */
+    const char *limit = __nxlink_host.s_addr ? getenv("SSX3NX_BENCH_SECONDS") : NULL;
+    int seconds = limit ? atoi(limit) : 0;
+    if (s_log_fd >= 0 || seconds > 0) {
         static Thread t;
-        if (R_SUCCEEDED(threadCreate(&t, log_sync_thread, NULL, NULL, 0x4000, 0x2A, 2)))
+        if (R_SUCCEEDED(threadCreate(&t, log_sync_thread, (void *)(intptr_t)seconds, NULL, 0x4000, 0x2A, 2)))
             threadStart(&t);
+        atexit(on_exit_log);
     }
     signal(SIGABRT, on_abort);
-    atexit(on_exit_log);
 
     /* Started from the album, homebrew gets a few hundred MB at most: not
      * enough for the Xbox's memory plus the renderer's. */

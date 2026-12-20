@@ -19,7 +19,8 @@
  *     <draws> is the GPU executor's total draw count: a frame that never
  *     ends shows as a count that stops moving (tools\to_race.ps1 [freeze]).
  * Names come from the table below; an unknown vtable is reported as "?".
- * RECOMP_GAME_STATE=0 disables it.
+ * RECOMP_GAME_STATE=0 disables it. On Switch, only Debug and Profile builds allow
+ * RECOMP_GAME_STATE=1 to write the status file.
  */
 #ifdef _WIN32
 #include "log.h"
@@ -253,6 +254,16 @@ static DWORD WINAPI game_state_thread(LPVOID unused)
     uint32_t last_vt = 0xFFFFFFFFu, last_next = 0xFFFFFFFFu, last_sub = 0xFFFFFFFFu;
     DWORD t0 = GetTickCount(), since = t0;
     char line[160];
+#if defined(__SWITCH__) && !defined(SSX3NX_SD_LOGGING)
+    const int write_status = 0;
+#elif defined(__SWITCH__)
+    /* The desktop tools poll this file. Avoid opening and renaming an SD
+     * file ten times a second during play unless explicitly requested. */
+    const char *state = getenv("RECOMP_GAME_STATE");
+    const int write_status = state && *state == '1';
+#else
+    const int write_status = 1;
+#endif
     (void)unused;
 
     for (;;) {
@@ -318,7 +329,7 @@ static DWORD WINAPI game_state_thread(LPVOID unused)
             last_sub = sub;
         }
         /* Rewritten every sample so a reader sees a fresh "seconds in state". */
-        {
+        if (write_status) {
             FILE *f;
             extern uint32_t xbox_Nv2aDrawCount(void);
             /* 7th/8th fields: the active frontend screen (vtable and id,

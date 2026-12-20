@@ -47,9 +47,29 @@ set(XBOXRECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../xboxrecomp" CACHE PATH
 # Nintendo Switch (SSX3NX): devkitPro's Switch toolchain file sets
 # NINTENDO_SWITCH and -D__SWITCH__. See PORTING_PLAN.md and build_switch.sh.
 if(NINTENDO_SWITCH)
+    if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+        set(CMAKE_BUILD_TYPE Release CACHE STRING "Switch build type" FORCE)
+    endif()
+    # Keep Profile optimized. Its logging policy is independent of assertions.
+    option(SSX3NX_PROFILE "Enable Switch profile logging in an optimized build" OFF)
+    if(NOT CMAKE_C_FLAGS_PROFILE)
+        set(CMAKE_C_FLAGS_PROFILE "${CMAKE_C_FLAGS_RELEASE} -g")
+    endif()
+    # Select SD logging by configuration even when callers override NDEBUG.
+    add_compile_definitions(
+        "$<$<OR:$<CONFIG:Debug,Profile>,$<BOOL:${SSX3NX_PROFILE}>>:SSX3NX_SD_LOGGING=1>")
+    file(STRINGS "${XBOXRECOMP_DIR}/src/kernel/kernel_thunks.c" _kernel_log_guard
+         REGEX "defined\\(SSX3NX_SD_LOGGING\\)")
+    if(NOT _kernel_log_guard)
+        message(FATAL_ERROR "Run TK='${XBOXRECOMP_DIR}' bash scripts/setup.sh to update the Switch kernel logger.")
+    endif()
+
     option(SSX3NX_XBE "Use XboxXBERecomp for guest execution" OFF)
     if(SSX3NX_XBE)
         enable_language(CXX ASM)
+        if(NOT CMAKE_CXX_FLAGS_PROFILE)
+            set(CMAKE_CXX_FLAGS_PROFILE "${CMAKE_CXX_FLAGS_RELEASE} -g")
+        endif()
         set(CMAKE_CXX_STANDARD 20)
     endif()
     option(SSX3_DEKO3D "Use native deko3d on Switch" ON)

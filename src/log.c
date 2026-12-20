@@ -574,7 +574,7 @@ int log_pump_start(void)
         pthread_t th;
 #if defined(__SWITCH__)
         (void)p; (void)dupfd; (void)th;
-        return 0;                       /* no pipe(): stderr is the SD log (nx_platform.c) */
+        return 0;                       /* no pipe(): nx_platform.c handles Switch diagnostics */
 #endif
         if (isatty(2))
             return 0;                   /* a terminal: everything, as it comes */

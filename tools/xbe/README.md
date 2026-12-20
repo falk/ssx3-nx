@@ -19,7 +19,7 @@ folder, all translated code and your game data private.
 The platform still uses SSX3NX's patched xboxrecomp kernel, input, audio,
 NV2A and deko3d renderer. The guest bridge copies register state across native
 calls, maps Xbox addresses and yields the guest CPU at loop heads. Of 20,799
-mapped entries, 106 have native overrides or guards and 20 use the previous
+mapped entries, 104 have native overrides or guards and 20 use the previous
 C bodies for guards or translation gaps. Two unresolved references in those
 bodies retain the platform stubs. The SDK checkout needs no changes.
 
@@ -46,6 +46,9 @@ mkdir -p build/bench
 cp build/sdk-switch/ssx3_recomp.elf build/bench/train.elf
 cp dist/switch/ssx3nx/SSX3NX.nro build/bench/train.nro
 ```
+
+Collection builds enable SD logging. Applying a saved profile leaves it off.
+Use `SWITCH_OPTS="-DSSX3NX_PROFILE=OFF"` to collect over nxlink without card logs.
 
 Open the netloader before each training race as in the
 [profiling guide](../../docs/profiling.md). Set SWITCH to the console's IP.

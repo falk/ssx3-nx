@@ -71,6 +71,11 @@ if ! grep -q ssx_exec_patch "$TK/src/kernel/nv2a_pb_exec.c"; then
     git -C "$TK" apply "$HERE/patches/xboxrecomp-terrain.patch"
 fi
 
+if ! grep -q 'defined(SSX3NX_SD_LOGGING)' "$TK/src/kernel/kernel_thunks.c"; then
+    git -C "$TK" apply "$HERE/patches/xboxrecomp-release-log.patch"
+    echo "Disabled the kernel log on SD in Switch release builds."
+fi
+
 # Windows (MSYS2): the UCRT64 Python with pacman's capstone does the work
 # (build_switch.sh passes it to regen.sh as PY), no venv.
 case "$(uname -s)" in MINGW*|MSYS*) PY="${PY:-${MINGW_PREFIX:-/ucrt64}/bin/python.exe}" ;; esac
