@@ -76,6 +76,14 @@ static long long vsync_clock_now(void)
     return eval(t, t0, g0, rate);
 }
 
+/* The presenter uses the same refresh grid as KeTickCount. A missing
+ * display event disables pacing until the clock has locked again. */
+static _Atomic int s_tracking;
+int64_t nx_present_clock_ns(void)
+{
+    return atomic_load_explicit(&s_tracking, memory_order_acquire) ? vsync_clock_now() : 0;
+}
+
 /* Continue the clock from now at a new rate. Only the vsync thread writes. */
 static void publish(double rate)
 {
@@ -106,6 +114,7 @@ static void vsync_thread(void *arg)
             /* No vsyncs (sleep, a display change): free-run until they return. */
             if (last)
                 publish(1.0);
+            atomic_store_explicit(&s_tracking, 0, memory_order_release);
             last = 0;
             continue;
         }
@@ -139,6 +148,7 @@ static void vsync_thread(void *arg)
         if (rate > 1.0 + MAX_SLEW)
             rate = 1.0 + MAX_SLEW;
         publish(rate);
+        atomic_store_explicit(&s_tracking, count >= 2, memory_order_release);
         if (fabs(err) > err_max)
             err_max = fabs(err);
         if (stats && ++frames == 600) {

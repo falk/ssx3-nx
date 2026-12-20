@@ -61,7 +61,14 @@ for the generated control map and button prompts.
 
 SETTINGS
 --------
-"SSX 3 env.txt" holds every setting, with an explanation next to each one.
+Open Options from the main menu or pause a run, then press Minus for
+Graphics. Change settings with the D-pad. A saves them to graphics.cfg
+beside the NRO. B or Minus cancels the changes.
+
+For native 720p, turn off both Dynamic Res and FSR 1. The defaults use
+both to keep frame times steadier when the scene gets busy.
+
+For other settings, edit "SSX 3 env.txt".
 Set RECOMP_SKIP_INTRO=2 to skip the long intro.
 Set RECOMP_FPS_OVERLAY=1 to display the frame rate.
 Set RECOMP_FPS30=3 to allow adaptive 30/60 FPS.
@@ -96,7 +103,26 @@ IF SOMETHING GOES WRONG
 
 KNOWN ISSUES
 ------------
-- This renderer uses the original textures at their base mip level.
-  Optional boost effects, motion blur and CRT processing are disabled.
+- Optional boost effects and CRT processing are unavailable.
 - Character select once showed some flickering textures; it hasn't been
   seen again. If you see it, try SSX3NX_NATIVE_RENDER=0 in the settings file.
+
+
+AMD FIDELITYFX SUPER RESOLUTION
+-------------------------------
+Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files(the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and / or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions :
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.

@@ -24,6 +24,10 @@ class FramePacingTest(unittest.TestCase):
         self.assertIn(" 60 outside", result)
         self.assertIn(" 30 at least 25 ms", result)
 
+    def test_spike_thresholds(self):
+        result = report([19999, 20000, 20001, 24999, 25000])
+        self.assertIn("3 over 20 ms, 1 at least 25 ms", result)
+
     def test_race_window(self):
         lines = [block([33333] * 60), "[AUTONAV] t=32009 briefing: a:200",
                  block([20000] * 60), block([16667] * 60)]

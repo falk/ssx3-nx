@@ -125,7 +125,9 @@ Vulkan backend, supply `NVK_SDK` and `SWITCH_OPTS="-DSSX3_DEKO3D=OFF -DSSX3_VULK
 The handheld settings request 1020 MHz CPU, 384 MHz GPU and 1331.2 MHz memory.
 The port caps handheld and docked CPU requests at 1020 MHz, including requests from older settings files.
 The Switch build keeps the original Xbox draw distance even with older settings files.
-The default 60 FPS mode uses display sync alone for deko3d presentation. Physics runs at 60 Hz.
+The default 60 FPS mode uses display sync and waits up to 4 ms before presenting early frames.
+Physics runs at 60 Hz. Set `SSX3NX_PRESENT_US=0` to measure display sync alone.
+For native 720p, set `SSX3NX_DRS=0` and `SSX3NX_FSR=0` together.
 Set `RECOMP_FLIP_HZ=60` to compare against the previous software limiter with display sync.
 
 Enable `SSX3NX_PACING_STATS=1` to log 60 intervals per `[PACE]` line in microseconds.
@@ -150,7 +152,8 @@ set `SSX3NX_NATIVE_RENDER=0`. The deko3d renderer and batched vertex decoder sta
 ### Checking the ARM64 optimizations
 
 After generating the game code, Linux users with devkitA64, libnx and `qemu-aarch64` can run
-`python3 tools/arm64/check.py`. Set `TK` if the patched toolkit is outside `../xboxrecomp`.
+`python3 tools/arm64/check.py`. Set `SDK` to the pinned checkout for SDK coverage, including the
+native stream and terrain paths. Set `TK` to override the search in `build/xboxrecomp` and `../xboxrecomp`.
 The script compiles a temporary test executable from your local translation. It checks registers,
 matrices and command buffers against the translated routines, compares both vertex layouts with
 the scalar decoder, and tests unaligned memory accesses, upload boundaries and x87 rounding.

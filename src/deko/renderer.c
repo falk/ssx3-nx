@@ -21,6 +21,15 @@ typedef struct {
     unsigned slot_count;
 } Preset;
 #include "shaders.h"
+#include "graphics.h"
+#include "resolution.h"
+#include "pacing.h"
+extern int64_t nx_present_clock_ns(void);
+extern int ssx3_InGame(void);
+extern int ssx3_InGameMenuUp(void);
+extern int ssx3_SplitScreen(void);
+#include "smaa/AreaTex.h"
+#include "smaa/SearchTex.h"
 
 extern int xbox_FramebufferHandOver(void);
 extern void xbox_FramebufferTakeBack(void);
@@ -36,8 +45,20 @@ enum {
     UP = 64 << 20,
     TEX = 256 << 20,
     NIMAGE = 8192,
-    NSAMP = 64,
+    NSAMP = 128,
     NRT = 32,
+    DEPTH = 4 + NRT,
+    TEMP,
+    AO,
+    EDGES,
+    WEIGHTS,
+    AREA,
+    SEARCH,
+    MENU,
+    RIDERS,
+    OPAQUE,
+    REDUCED,
+    FIRST_TEXTURE = REDUCED + 8 * (SCALE_COUNT - 1),
     OVW = 640,
     OVH = 80
 };
@@ -47,7 +68,7 @@ enum {
 struct VkrTex {
     DkImage image;
     uint64_t key;
-    unsigned w, h, id;
+    unsigned w, h, id, levels;
     VkrTex *next;
 };
 typedef struct {
@@ -65,7 +86,8 @@ typedef struct {
 typedef struct {
     DkMemBlock data;
     DkFence fence;
-    bool pending;
+    bool pending, measured;
+    unsigned level;
 } Frame;
 /* Only the fixed-function fields participate in a pipeline bind.
  * Keep the two spans separate from uniforms and texture pointers. */
@@ -85,6 +107,10 @@ typedef struct {
 
 static void flush_batch(VkrContext *c);
 
+typedef struct {
+    VkrTex color, depth, temp, ao, edges, weights, riders, opaque;
+} SceneImages;
+
 struct VkrContext {
     DrawBatch batch;
     unsigned merged, merged_frame;
@@ -97,6 +123,19 @@ struct VkrContext {
     unsigned code_pos, image_pos, tex_pos, count, serial, used, frame;
     Frame frames[FRAMES];
     DkShader vs, vsh, fs, fw, screen, present;
+    DkShader occlusion, composite, edges, weights, blend, sharpen, menu_present;
+    VkrTex temp, ao, edge_map, weight_map, area, search, menu;
+    Graphics graphics;
+    DkShader motion, easu, upscale;
+    SceneImages reduced[SCALE_COUNT - 1];
+    VkrTex riders, opaque;
+    Resolution resolution;
+    unsigned level, shadow_base, soft_draws, tagged, player_tags;
+    bool world, tags, has_rider, depth_ready, measured;
+    VkrScene scene;
+    unsigned menu_serial, post_frames;
+
+    bool camera, tables;
     Target main, shadows[NRT], *rt;
     VkrTex display[FRAMES], white, ramp, overlay;
     VkrTex tex[NIMAGE], *hash[NIMAGE];
@@ -118,13 +157,15 @@ struct VkrContext {
     FragmentPush fragment_push;
     unsigned index_size;
     DkScissor guest_scissor;
-    bool scissor_valid, pipeline_valid;
+    bool scissor_valid, pipeline_valid, mask_write;
     uint8_t color_depth[COLOR_DEPTH_BYTES], stencil[STENCIL_BYTES];
-    uint32_t last_alpha;
-    int last_w, last_clip2d;
+    uint32_t last_alpha, last_variant;
+    int last_w;
     bool white_ready;
     bool stats, trace_pacing;
     uint64_t last_present;
+    int64_t deadline, pace_budget;
+    uint64_t pace_ns;
     unsigned intervals[60], incoming[60], interval_count;
     unsigned stat_frames, fallback_vs, fallback_fs, batches;
     uint64_t fence_ticks, acquire_ticks, submit_ticks, last_stats;
@@ -162,12 +203,13 @@ static bool load(VkrContext *c, DkShader *out, const unsigned char *data, size_t
     return dkShaderIsValid(out);
 }
 
-static bool image(VkrContext *c, VkrTex *t, unsigned w, unsigned h, DkImageFormat fmt, unsigned flags,
-                  unsigned id, bool cache)
+static bool image_levels(VkrContext *c, VkrTex *t, unsigned w, unsigned h, DkImageFormat fmt, unsigned flags,
+                         unsigned id, bool cache, unsigned levels)
 {
     DkImageLayoutMaker m;
     dkImageLayoutMakerDefaults(&m, c->dev);
     m.format = fmt;
+    m.mipLevels = t->levels = levels;
     m.flags = flags;
     m.dimensions[0] = w;
     m.dimensions[1] = h;
@@ -201,11 +243,21 @@ static bool image(VkrContext *c, VkrTex *t, unsigned w, unsigned h, DkImageForma
     return true;
 }
 
+static bool image(VkrContext *c, VkrTex *t, unsigned w, unsigned h, DkImageFormat fmt, unsigned flags,
+                  unsigned id, bool cache)
+{
+    return image_levels(c, t, w, h, fmt, flags, id, cache, 1);
+}
+
+// Only the scene color pair is rendered, sampled and exchanged every
+// frame. Keep the display, depth snapshots and recycled shadow heap separate.
+#define SCENE_COLOR_FLAGS (DkImageFlags_UsageRender | DkImageFlags_HwCompression)
+
 static bool target(VkrContext *c, Target *t, unsigned w, unsigned h, unsigned id)
 {
     unsigned flags = DkImageFlags_UsageRender;
-    return image(c, &t->color, w, h, DkImageFormat_RGBA8_Unorm, flags, id, false) &&
-           image(c, &t->depth, w, h, DkImageFormat_Z24S8, flags, NIMAGE, false);
+    return image(c, &t->color, w, h, DkImageFormat_RGBA8_Unorm, id ? flags : SCENE_COLOR_FLAGS, id, false) &&
+           image(c, &t->depth, w, h, DkImageFormat_Z24S8, flags, id == 0 ? DEPTH : NIMAGE, false);
 }
 
 static void bind_target(VkrContext *c, Target *t)
@@ -213,10 +265,36 @@ static void bind_target(VkrContext *c, Target *t)
     DkImageView color, depth;
     dkImageViewDefaults(&color, &t->color.image);
     dkImageViewDefaults(&depth, &t->depth.image);
-    dkCmdBufBindRenderTarget(c->cmd, &color, &depth);
+    if (t == &c->main && c->tags) {
+        DkImageView riders;
+        dkImageViewDefaults(&riders, &c->riders.image);
+        const DkImageView *views[] = {&color, &riders};
+        dkCmdBufBindRenderTargets(c->cmd, views, 2, &depth);
+    } else
+        dkCmdBufBindRenderTarget(c->cmd, &color, &depth);
     DkViewport vp = {0, 0, t->color.w, t->color.h, 0, 1};
     dkCmdBufSetViewports(c->cmd, 0, &vp, 1);
     c->rt = t;
+    c->scissor_valid = false;
+}
+
+// Exchange images, never descriptors. Already submitted frames keep their
+// own handles. Return to the native set before recording any HUD draws.
+static void swap_resolution(VkrContext *c, unsigned level)
+{
+    SceneImages *r = &c->reduced[level - 1];
+    SceneImages old = {c->main.color, c->main.depth, c->temp,   c->ao,
+                       c->edge_map,   c->weight_map, c->riders, c->opaque};
+    c->main.color = r->color;
+    c->main.depth = r->depth;
+    c->temp = r->temp;
+    c->ao = r->ao;
+    c->edge_map = r->edges;
+    c->weight_map = r->weights;
+    c->riders = r->riders;
+    c->opaque = r->opaque;
+    *r = old;
+    c->main.scale = (float)c->main.color.h / c->main.h;
     c->scissor_valid = false;
 }
 
@@ -240,14 +318,24 @@ static void begin(VkrContext *c)
     c->gpu = dkMemBlockGetGpuAddr(f->data) + CMD;
     // Leave room to rebase the first partial constant upload to c[0].
     c->used = sizeof c->constants;
-    if (c->stats) {
+    c->world = (c->graphics.dynamic || c->graphics.fsr || c->graphics.blur || c->graphics.soft) &&
+               ssx3_InGame() && !ssx3_SplitScreen() && !ssx3_InGameMenuUp();
+    c->measured = c->stats || (c->world && c->graphics.dynamic);
+    if (c->measured) {
         /* Two 16-byte reports before the constant padding. Read the previous
          * use of this frame only after its fence, with no extra GPU wait. */
-        if (f->pending) {
+        if (f->pending && f->measured) {
             const volatile uint64_t *reports = (const volatile uint64_t *)c->cpu;
             uint64_t start = reports[1], end = reports[3];
             if (start && end >= start) {
                 uint64_t ns = dkTimestampToNs(end - start);
+                if (c->world && c->graphics.dynamic) {
+                    unsigned before = c->resolution.level;
+                    resolution_sample(&c->resolution, f->level, ns);
+                    if (before != c->resolution.level && c->stats)
+                        fprintf(stderr, "[GRAPHICS] dynamic %up GPU %.2f ms\n",
+                                scene_height[c->resolution.level], ns / 1e6);
+                }
                 c->gpu_ns += ns;
                 if (ns > c->gpu_max_ns)
                     c->gpu_max_ns = ns;
@@ -257,6 +345,16 @@ static void begin(VkrContext *c)
         c->used += 32;
         dkCmdBufReportCounter(c->cmd, DkCounter_Timestamp, c->gpu);
     }
+    if (!c->world || !c->graphics.dynamic)
+        c->resolution = (Resolution){0};
+    c->level = !c->world ? 0 : c->graphics.dynamic ? c->resolution.level : c->graphics.fsr ? 2 : 0;
+    f->measured = c->measured;
+    f->level = c->level;
+    c->tags = c->world && c->graphics.blur;
+    c->has_rider = false;
+    c->depth_ready = false;
+    if (c->level)
+        swap_resolution(c, c->level);
     c->rc_off = UINT32_MAX;
     c->pipeline_valid = false;
     c->prog_len = 0;
@@ -272,6 +370,14 @@ static void begin(VkrContext *c)
     rs.cullMode = DkFace_None;
     dkCmdBufBindRasterizerState(c->cmd, &rs);
     bind_target(c, &c->main);
+    DkResHandle opaque = dkMakeTextureHandle(c->opaque.id, 10);
+    dkCmdBufBindTextures(c->cmd, DkStage_Fragment, 4, &opaque, 1);
+    if (c->tags) {
+        DkScissor full = {0, 0, c->riders.w, c->riders.h};
+        dkCmdBufSetScissors(c->cmd, 0, &full, 1);
+        const float zero[4] = {0};
+        dkCmdBufClearColor(c->cmd, 1, DkColorMask_R, zero);
+    }
 }
 
 static unsigned reserve(VkrContext *c, unsigned bytes, unsigned alignment)
@@ -330,10 +436,12 @@ static bool upload(VkrContext *c, VkrTex *t, const void *data, unsigned bytes)
     return true;
 }
 
-static void visible(VkrContext *c)
+// A graphics pass reading the previous render target needs fragment
+// ordering. Only outstanding copy commands require a full barrier.
+static void visible(VkrContext *c, DkBarrier order)
 {
-    if (c->dirty || c->descriptor_dirty) {
-        dkCmdBufBarrier(c->cmd, c->dirty ? DkBarrier_Full : DkBarrier_None,
+    if (order != DkBarrier_None || c->dirty || c->descriptor_dirty) {
+        dkCmdBufBarrier(c->cmd, c->dirty ? DkBarrier_Full : order,
                         DkInvalidateFlags_Image | (c->descriptor_dirty ? DkInvalidateFlags_Descriptors : 0));
         c->dirty = c->descriptor_dirty = false;
     }
@@ -360,7 +468,7 @@ VkrContext *vkr_create(void)
     for (unsigned i = 0; i < PRESET_COUNT; i++)
         code_bytes += presets[i].bytes;
     c->code = block(c, code_bytes, CPU | DkMemBlockFlags_Code);
-    c->images = block(c, 64 << 20, GPU);
+    c->images = block(c, 160 << 20, GPU);
     c->textures = block(c, TEX, GPU);
     c->desc = block(c, NIMAGE * sizeof(DkImageDescriptor) + NSAMP * sizeof(DkSamplerDescriptor), CPU);
     if (!c->code || !c->images || !c->textures || !c->desc)
@@ -374,6 +482,16 @@ VkrContext *vkr_create(void)
     LOAD(fw, xbox_w_depth_frag);
     LOAD(screen, crt_vert);
     LOAD(present, present_frag);
+    LOAD(menu_present, present_graphics_menu_frag);
+    LOAD(motion, post_motion_frag);
+    LOAD(easu, post_easu_frag);
+    LOAD(upscale, post_upscale_frag);
+    LOAD(occlusion, post_occlusion_frag);
+    LOAD(composite, post_composite_frag);
+    LOAD(edges, post_smaa_edges_frag);
+    LOAD(weights, post_smaa_weights_frag);
+    LOAD(blend, post_smaa_blend_frag);
+    LOAD(sharpen, post_sharpen_frag);
 #undef LOAD
     for (unsigned i = 0; i < PRESET_COUNT; i++)
         if (!load(c, &c->variants[i], presets[i].data, presets[i].bytes))
@@ -382,12 +500,18 @@ VkrContext *vkr_create(void)
     c->log_shaders = trace && atoi(trace);
     DkSamplerDescriptor *sd =
         (void *)((uint8_t *)dkMemBlockGetCpuAddr(c->desc) + NIMAGE * sizeof(DkImageDescriptor));
-    for (unsigned i = 0; i < 32; i++) {
+    for (unsigned i = 0; i < 96; i++) {
         DkSampler s;
         dkSamplerDefaults(&s);
         s.wrapMode[0] = i & 3;
         s.wrapMode[1] = (i >> 2) & 3;
-        s.minFilter = s.magFilter = i & 16 ? DkFilter_Linear : DkFilter_Nearest;
+        s.minFilter = s.magFilter = i >= 16 ? DkFilter_Linear : DkFilter_Nearest;
+        // Samplers 0..15 are point, 16..31 bilinear, then four banks
+        // of trilinear and 2x/4x/8x AF with the same wrap modes.
+        if (i >= 32) {
+            s.mipFilter = DkMipFilter_Linear;
+            s.maxAnisotropy = 1u << (i / 16 - 2);
+        }
         dkSamplerDescriptorInitialize(sd + i, &s);
     }
     for (unsigned i = 0; i < FRAMES; i++) {
@@ -404,11 +528,46 @@ VkrContext *vkr_create(void)
     const char *batch = getenv("SSX3NX_BATCH");
     c->batching = !batch || atoi(batch);
     c->batch_raw = !batch || atoi(batch) != 2;
+    unsigned render = DkImageFlags_UsageRender;
+    if (!image(c, &c->temp, W, H, DkImageFormat_RGBA8_Unorm, SCENE_COLOR_FLAGS, TEMP, false) ||
+        !image(c, &c->ao, W / 2, H / 2, DkImageFormat_R8_Unorm, render, AO, false) ||
+        !image(c, &c->edge_map, W, H, DkImageFormat_RG8_Unorm, render, EDGES, false) ||
+        !image(c, &c->weight_map, W, H, DkImageFormat_RGBA8_Unorm, render, WEIGHTS, false) ||
+        !image(c, &c->area, AREATEX_WIDTH, AREATEX_HEIGHT, DkImageFormat_RG8_Unorm, 0, AREA, false) ||
+        !image(c, &c->search, SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, DkImageFormat_R8_Unorm, 0, SEARCH, false) ||
+        !image(c, &c->menu, MENU_W, MENU_H, DkImageFormat_RGBA8_Unorm, 0, MENU, false))
+        goto fail;
+    if (!image(c, &c->riders, W, H, DkImageFormat_R8_Unorm, render, RIDERS, false) ||
+        !image(c, &c->opaque, W, H, DkImageFormat_Z24S8, render, OPAQUE, false))
+        goto fail;
+    for (unsigned i = 1; i < SCALE_COUNT; i++) {
+        unsigned h = scene_height[i], w = h * 16 / 9, id = REDUCED + 8 * (i - 1);
+        SceneImages *r = &c->reduced[i - 1];
+        if (!image(c, &r->color, w, h, DkImageFormat_RGBA8_Unorm, SCENE_COLOR_FLAGS, id, false) ||
+            !image(c, &r->depth, w, h, DkImageFormat_Z24S8, render, id + 1, false) ||
+            !image(c, &r->temp, w, h, DkImageFormat_RGBA8_Unorm, SCENE_COLOR_FLAGS, id + 2, false) ||
+            !image(c, &r->ao, w / 2, h / 2, DkImageFormat_R8_Unorm, render, id + 3, false) ||
+            !image(c, &r->edges, w, h, DkImageFormat_RG8_Unorm, render, id + 4, false) ||
+            !image(c, &r->weights, w, h, DkImageFormat_RGBA8_Unorm, render, id + 5, false) ||
+            !image(c, &r->riders, w, h, DkImageFormat_R8_Unorm, render, id + 6, false) ||
+            !image(c, &r->opaque, w, h, DkImageFormat_Z24S8, render, id + 7, false))
+            goto fail;
+    }
+    c->shadow_base = c->image_pos;
+    graphics_init();
+    c->graphics = graphics_current();
     c->serial = 1;
     const char *stats = getenv("RECOMP_VKR_STATS");
     c->stats = stats && atoi(stats);
     const char *pace = getenv("SSX3NX_PACING_STATS");
     c->trace_pacing = pace && atoi(pace);
+    const char *limit = getenv("SSX3NX_PRESENT_US");
+    const char *mode = getenv("RECOMP_FPS30");
+    const char *flip = getenv("RECOMP_FLIP_HZ");
+    int us = limit ? atoi(limit) : PRESENT_LIMIT_US;
+    if (us > 0 && (!mode || !atoi(mode)) && (!flip || !atoi(flip)) && !getenv("RECOMP_VBLANK_HZ"))
+        c->pace_budget = (us > PRESENT_LIMIT_US ? PRESENT_LIMIT_US : us) * 1000;
+    fprintf(stderr, "[DEKO] early present budget %lld us\n", (long long)c->pace_budget / 1000);
     /* SSX3NX_DEKO_KICK=N: also submit every N draws, so the GPU starts on a
      * frame while the executor still records it. Off by default: in races
      * the extra submissions cost the game thread ~1 ms a frame (p90 update +
@@ -495,7 +654,7 @@ void vkr_set_scissor(VkrContext *c, uint32_t x, uint32_t y, uint32_t w, uint32_t
     float dx = 0;
     if (t == &c->main && c->pillar) {
         sx = sy;
-        dx = (W - t->w * sx) * 0.5f;
+        dx = (t->color.w - t->w * sx) * 0.5f;
     }
     unsigned x0 = fmaxf(0, roundf(dx + x * sx)), y0 = roundf(y * sy);
     unsigned x1 = fminf(t->color.w, roundf(dx + (x + w) * sx)), y1 = fminf(t->color.h, roundf((y + h) * sy));
@@ -537,8 +696,12 @@ int vkr_offscreen_use(VkrContext *c, uint32_t key, uint32_t w, uint32_t h, float
         if (c->nrt == NRT)
             return 0;
         t = &c->shadows[c->nrt];
+        // Scale the rider maps only. Other swizzled surfaces retain their size.
+        scale = w == 128 && h == 128 ? 1u << c->graphics.shadows : 1;
         if (!target(c, t, w * scale, h * scale, 4 + c->nrt))
             return 0;
+        if (c->stats && c->nrt == 0)
+            fprintf(stderr, "[GRAPHICS] shadow %ux%u -> %ux%u\n", w, h, t->color.w, t->color.h);
         c->nrt++;
         t->color.key = key;
     }
@@ -593,17 +756,59 @@ static void insert(VkrContext *c, VkrTex *t, uint64_t key)
     *head = t;
 }
 
-static VkrTex *texture(VkrContext *c, uint64_t key, unsigned w, unsigned h, DkImageFormat fmt,
-                       const void *data, unsigned bytes)
+int deko_mips(VkrContext *c)
 {
-    unsigned id = c->count + 4 + NRT;
+    return c->graphics.af != 0;
+}
+int deko_post(VkrContext *c)
+{
+    return c->graphics.smaa || c->graphics.ssao || c->graphics.rcas || c->level || c->tags;
+}
+int deko_blur(VkrContext *c)
+{
+    return c->tags;
+}
+
+static VkrTex *texture(VkrContext *c, uint64_t key, unsigned w, unsigned h, DkImageFormat fmt,
+                       const void *data, size_t size, unsigned levels, unsigned block_bytes)
+{
+    unsigned id = c->count + FIRST_TEXTURE;
     VkrTex *t = &c->tex[c->count];
-    if (id >= NIMAGE || !image(c, t, w, h, fmt, 0, id, true)) {
+    unsigned flags = !block_bytes && levels > 1 ? DkImageFlags_Usage2DEngine : 0;
+    if (id >= NIMAGE || !image_levels(c, t, w, h, fmt, flags, id, true, levels)) {
         c->purge = true;
         return NULL;
     }
-    if (!upload(c, t, data, bytes))
+    unsigned bytes = block_bytes ? ((w + 3) / 4) * ((h + 3) / 4) * block_bytes : w * h * 4;
+    if (bytes > size || !upload(c, t, data, bytes))
         return NULL;
+    size_t cursor = bytes;
+    DkImageView view;
+    dkImageViewDefaults(&view, &t->image);
+    view.mipLevelCount = 1;
+    DkImageRect rect = {0, 0, 0, w, h, 1};
+    for (unsigned i = 1; i < levels; i++) {
+        DkImageView prev = view;
+        DkImageRect from = rect;
+        view.mipLevelOffset = i;
+        w = rect.width = w > 1 ? w / 2 : 1;
+        h = rect.height = h > 1 ? h / 2 : 1;
+        if (block_bytes) {
+            bytes = ((w + 3) / 4) * ((h + 3) / 4) * block_bytes;
+            if (cursor + bytes > size)
+                return NULL;
+            unsigned off = reserve(c, bytes, 256);
+            if (off == UINT32_MAX)
+                return NULL;
+            stream_upload(c->cpu + off, (const uint8_t *)data + cursor, bytes);
+            DkCopyBuf src = {c->gpu + off, 0, 0};
+            dkCmdBufCopyBufferToImage(c->cmd, &src, &view, &rect, 0);
+            cursor += bytes;
+        } else {
+            dkCmdBufBarrier(c->cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+            dkCmdBufBlitImage(c->cmd, &prev, &from, &view, &rect, DkBlitFlag_FilterLinear, 0);
+        }
+    }
     insert(c, t, key);
     c->count++;
     return t;
@@ -611,23 +816,28 @@ static VkrTex *texture(VkrContext *c, uint64_t key, unsigned w, unsigned h, DkIm
 
 VkrTex *vkr_tex_create(VkrContext *c, uint64_t key, uint32_t w, uint32_t h, const uint32_t *p)
 {
-    return texture(c, key, w, h, DkImageFormat_BGRA8_Unorm, p, w * h * 4);
+    return vkr_tex_create_ex(c, key, w, h, p, 0);
 }
 VkrTex *vkr_tex_create_ex(VkrContext *c, uint64_t key, uint32_t w, uint32_t h, const uint32_t *p, int mips)
 {
-    return vkr_tex_create(c, key, w, h, p);
+    unsigned levels = 1;
+    if (mips && deko_mips(c))
+        for (unsigned n = w > h ? w : h; n > 1; n >>= 1)
+            levels++;
+    return texture(c, key, w, h, DkImageFormat_BGRA8_Unorm, p, w * h * 4, levels, 0);
 }
 
 VkrTex *vkr_tex_create_dxt(VkrContext *c, uint64_t key, uint32_t w, uint32_t h, uint32_t mips, const void *p,
                            size_t size, int dxt)
 {
-    unsigned bytes = ((w + 3) / 4) * ((h + 3) / 4) * (dxt == 1 ? 8 : 16);
-    if (size < bytes)
-        return NULL;
     DkImageFormat fmt = dxt == 1   ? DkImageFormat_RGBA_BC1
                         : dxt == 3 ? DkImageFormat_RGBA_BC2
                                    : DkImageFormat_RGBA_BC3;
-    return texture(c, key, w, h, fmt, p, bytes);
+    unsigned levels = 1;
+    if (deko_mips(c))
+        for (unsigned n = w > h ? w : h; n > 1 && levels < mips; n >>= 1)
+            levels++;
+    return texture(c, key, w, h, fmt, p, size, levels, dxt == 1 ? 8 : 16);
 }
 
 int vkr_tex_update(VkrContext *c, VkrTex *t, uint64_t key, const uint32_t *p)
@@ -694,15 +904,16 @@ static DkStencilOp stencil(unsigned op)
     }
 }
 
-static void pipeline(VkrContext *c, const VkrDrawState *s)
+static void pipeline(VkrContext *c, const VkrDrawState *s, bool mask_write)
 {
-    if (c->pipeline_valid &&
+    if (c->pipeline_valid && c->mask_write == mask_write &&
         !memcmp(c->color_depth, s, COLOR_DEPTH_BYTES) &&
         !memcmp(c->stencil, &s->stencil_test, STENCIL_BYTES))
         return;
     memcpy(c->color_depth, s, COLOR_DEPTH_BYTES);
     memcpy(c->stencil, &s->stencil_test, STENCIL_BYTES);
     c->pipeline_valid = true;
+    c->mask_write = mask_write;
     DkCmdBuf cmd = c->cmd;
     DkColorState color;
     dkColorStateDefaults(&color);
@@ -711,6 +922,7 @@ static void pipeline(VkrContext *c, const VkrDrawState *s)
     DkColorWriteState cw;
     dkColorWriteStateDefaults(&cw);
     dkColorWriteStateSetMask(&cw, 0, s->write_mask);
+    dkColorWriteStateSetMask(&cw, 1, mask_write ? DkColorMask_R : 0);
     dkCmdBufBindColorWriteState(cmd, &cw);
     if (s->blend_enable) {
         DkBlendState b;
@@ -781,7 +993,7 @@ static const DkShader *lookup(VkrContext *c, unsigned kind, unsigned hash, const
                 return NULL;
         c->seen[c->num_seen++] = hash;
         static char line[136 * 8 * 9 + 32];
-        int n = sprintf(line, "[%s] %08x", kind == 0 ? "VS" : kind == 2 ? "FW" : "FS", hash);
+        int n = sprintf(line, "[%s] %08x", kind == 0 ? "VS" : kind & 1 ? "FS" : "FW", hash);
         for (unsigned i = 0; i < words; i++)
             n += sprintf(line + n, " %08x", key[i]);
         fprintf(stderr, "%s\n", line);
@@ -789,16 +1001,13 @@ static const DkShader *lookup(VkrContext *c, unsigned kind, unsigned hash, const
     return NULL;
 }
 
-static const DkShader *fragment(VkrContext *c, const VkrDrawState *s)
+static const DkShader *fragment(VkrContext *c, const VkrDrawState *s, unsigned variant)
 {
     uint32_t key[VKR_SPEC_WORDS], hash = !!s->w_buffer;
     vkr_spec_words(1, s, key);
     for (unsigned i = 0; i < VKR_SPEC_WORDS; i++)
         hash = hash * 16777619u ^ key[i];
-    // Early tests write depth even for discarded fragments. Keep clip,
-    // alpha test and explicit fragment depth on the standard variants.
-    unsigned kind = s->w_buffer ? 2 : s->clip2d || s->alpha_func ? 1 : 3;
-    const DkShader *shader = lookup(c, kind, hash, key, VKR_SPEC_WORDS);
+    const DkShader *shader = lookup(c, variant + (s->w_buffer ? 2 : 1), hash, key, VKR_SPEC_WORDS);
     if (shader)
         return shader;
     c->fallback_fs++;
@@ -896,6 +1105,35 @@ static int draw(VkrContext *c, const void *vertices, unsigned bytes, unsigned st
     }
     Target *t = c->rt;
     bool main = t == &c->main;
+    bool soft = main && c->world && c->graphics.soft && s->topology == VKR_TOPO_POINTS && s->point_sprite &&
+                s->blend_enable && s->depth_test;
+    if (soft) {
+        // Snapshot the opaque depth once, avoiding a texture feedback loop
+        // while the particle draws continue to use normal depth testing.
+        if (!c->depth_ready) {
+            DkImageView src, dst;
+            dkImageViewDefaults(&src, &t->depth.image);
+            dkImageViewDefaults(&dst, &c->opaque.image);
+            DkImageRect rect = {0, 0, 0, t->depth.w, t->depth.h, 1};
+            dkCmdBufBarrier(c->cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+            dkCmdBufCopyImage(c->cmd, &src, &rect, &dst, &rect, 0);
+            c->dirty = true;
+            c->depth_ready = true;
+        }
+        c->soft_draws++;
+    }
+    // The mask starts clear. Until a rider can write it, terrain would
+    // only write zeros. Afterwards all occluders must replace the tag.
+    bool mask_write = c->tags && main && s->depth_test && s->depth_write && (s->write_mask & 7);
+    if (mask_write && s->rider)
+        c->has_rider = true;
+    mask_write &= c->has_rider;
+    if (c->stats && mask_write && s->rider) {
+        if (s->rider == 255)
+            c->player_tags++;
+        else
+            c->tagged++;
+    }
     Push p = {t->inv_w,
               t->inv_h,
               t->inv_z,
@@ -913,7 +1151,9 @@ static int draw(VkrContext *c, const void *vertices, unsigned bytes, unsigned st
               main && !c->pillar ? s->hud_shift : 0,
               s->keep_edges,
               {s->alpha_func, s->alpha_ref, s->w_buffer ? t->inv_z : 0,
-               256u | ((s->clip2d != 0) << 1) | (s->topology == VKR_TOPO_POINTS && s->point_sprite), 0},
+               256u | ((s->clip2d != 0) << 1) | (s->topology == VKR_TOPO_POINTS && s->point_sprite) |
+                   (soft ? (s->blend_src == 1 ? 12u : 4u) : 0u),
+               mask_write ? s->rider : 0},
               raw};
     stream_upload(c->cpu + ub, &p, sizeof p);
     if (stride && !raw) {
@@ -930,22 +1170,29 @@ static int draw(VkrContext *c, const void *vertices, unsigned bytes, unsigned st
     stream_upload(c->cpu + vb, vertices, bytes);
     stream_upload(c->cpu + ib, s->indices16 ? (const void *)s->indices16 : idx, index_bytes);
     DkCmdBuf cmd = c->cmd;
-    visible(c);
+    visible(c, DkBarrier_None);
     if (stride && !c->program)
         c->fallback_vs++;
     /* Shader selection also depends on the draw-specific discard paths.
      * With the same combiner block we can reuse the previous lookup. */
     const DkShader *fs = c->bound_fs;
-    if (new_rc || c->last_alpha != s->alpha_func || c->last_w != s->w_buffer ||
-        c->last_clip2d != s->clip2d) {
-        fs = fragment(c, s);
+    unsigned variant = soft ? 4 : mask_write ? 2 : 0;
+    // Match the unclipped presets in build_deko_shaders.py. Zero-alpha
+    // fragments can skip the blend only when no other writes are possible.
+    if (!soft && !s->clip2d && !s->w_buffer) {
+        bool translucent = !s->depth_write && !s->stencil_test && s->blend_enable &&
+                           s->blend_eq == 0x8006 && s->blend_src == 0x302 && s->blend_dst == 0x303;
+        variant = translucent ? 10 : variant + 6;
+    }
+    if (new_rc || c->last_alpha != s->alpha_func || c->last_w != s->w_buffer || variant != c->last_variant) {
+        fs = fragment(c, s, variant);
+        c->last_variant = variant;
         c->last_alpha = s->alpha_func;
         c->last_w = s->w_buffer;
-        c->last_clip2d = s->clip2d;
     } else if (fs == &c->fw || fs == &c->fs)
         c->fallback_fs++;
     shaders(c, stride ? (c->program ? c->program : &c->vsh) : &c->vs, fs);
-    pipeline(c, s);
+    pipeline(c, s, mask_write);
     dkCmdBufBindUniformBuffer(cmd, DkStage_Vertex, 1, c->gpu + ub, 256);
     if (!c->draws || memcmp(&c->fragment_push, &p.fragment, sizeof p.fragment)) {
         dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 1, c->gpu + ub, 256);
@@ -956,6 +1203,10 @@ static int draw(VkrContext *c, const void *vertices, unsigned bytes, unsigned st
     DkResHandle handles[4];
     for (unsigned i = 0; i < 4; i++) {
         unsigned samp = wrap(s->addr_u[i]) | (wrap(s->addr_v[i]) << 2) | (s->linear[i] ? 16 : 0);
+        if (c->graphics.shadows && s->tex[i] && s->tex[i]->id >= 4 && s->tex[i]->id < 4 + NRT)
+            samp |= 16;
+        if (s->linear[i] && s->tex[i] && s->tex[i]->levels > 1 && s->depth_test)
+            samp += 16 * c->graphics.af;
         handles[i] = dkMakeTextureHandle(s->tex[i] ? s->tex[i]->id : 1, samp);
     }
     if (!c->draws || memcmp(handles, c->handles, sizeof handles)) {
@@ -1189,6 +1440,15 @@ extern unsigned xbox_FramebufferGammaSerial(void);
 
 static int present(VkrContext *c)
 {
+    unsigned menu = graphics_menu(NULL);
+    if (menu && menu != c->menu_serial) {
+        static uint32_t pixels[MENU_W * MENU_H];
+        menu = graphics_menu(pixels);
+        if (menu && upload(c, &c->menu, pixels, sizeof pixels))
+            c->menu_serial = menu;
+        else
+            menu = 0;
+    }
     unsigned ov = xbox_FramebufferOverlayPixels(NULL, OVW, OVH);
     unsigned gamma = xbox_FramebufferGammaSerial();
     if (ov && ov != c->overlay_serial) {
@@ -1214,8 +1474,7 @@ static int present(VkrContext *c)
     if (slot < 0)
         return -1;
     DkCmdBuf cmd = c->cmd;
-    dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
-    c->dirty = c->descriptor_dirty = false;
+    visible(c, DkBarrier_Fragments);
     DkImageView view;
     dkImageViewDefaults(&view, &c->display[slot].image);
     dkCmdBufBindRenderTarget(cmd, &view, NULL);
@@ -1223,15 +1482,16 @@ static int present(VkrContext *c)
     DkScissor sc = {0, 0, W, H};
     dkCmdBufSetViewports(cmd, 0, &vp, 1);
     dkCmdBufSetScissors(cmd, 0, &sc, 1);
-    shaders(c, &c->screen, &c->present);
+    shaders(c, &c->screen, menu ? &c->menu_present : &c->present);
     VkrDrawState state = {.write_mask = 15};
-    pipeline(c, &state);
-    const float p[] = {0, 0, W, H, OVW, OVH, lut, ov != 0};
+    pipeline(c, &state, false);
+    const float p[] = {
+        0, 0, W, H, OVW, OVH, lut, ov != 0, menu == 1 ? 608 : 320, menu == 1 ? 32 : (H - MENU_H) / 2};
     stream_upload(c->cpu + off, p, sizeof p);
     dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 1, c->gpu + off, 256);
-    DkResHandle textures[] = {dkMakeTextureHandle(0, 10), dkMakeTextureHandle(2, 10),
-                              dkMakeTextureHandle(3, 10)};
-    dkCmdBufBindTextures(cmd, DkStage_Fragment, 0, textures, 3);
+    DkResHandle textures[] = {dkMakeTextureHandle(c->main.color.id, 10), dkMakeTextureHandle(2, 10),
+                              dkMakeTextureHandle(3, 10), dkMakeTextureHandle(MENU, 10)};
+    dkCmdBufBindTextures(cmd, DkStage_Fragment, 0, textures, menu ? 4 : 3);
     dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
     return slot;
 }
@@ -1265,7 +1525,12 @@ int vkr_flip_submit(VkrContext *c)
     begin(c);
     flush_batch(c);
     Frame *f = &c->frames[c->frame];
-    if (c->stats)
+    // A cut or loading transition can lack a world/HUD boundary.
+    if (c->level) {
+        c->camera = false;
+        vkr_scene_run(c);
+    }
+    if (c->measured)
         dkCmdBufReportCounter(c->cmd, DkCounter_Timestamp, c->gpu + 16);
     /* The display image wait goes into the queue at acquisition and holds
      * back everything submitted after it. Start the scene first, so only
@@ -1276,6 +1541,20 @@ int vkr_flip_submit(VkrContext *c)
     dkQueueSubmitCommands(c->queue, dkCmdBufFinishList(c->cmd));
     dkQueueSignalFence(c->queue, &f->fence, true);
     f->pending = true;
+    if (c->pace_budget) {
+        bool racing = slot >= 0 && ssx3_InGame() && !ssx3_InGameMenuUp();
+        int64_t delay = present_delay(&c->deadline, racing ? nx_present_clock_ns() : 0, c->pace_budget);
+        if (delay > 50000) {
+            /* Let the GPU work while the executor waits for the next presentation. */
+            dkQueueFlush(c->queue);
+            if (c->stats)
+                c->submit_ticks += armGetSystemTick() - start;
+            svcSleepThread(delay);
+            if (c->stats)
+                start = armGetSystemTick();
+            c->pace_ns += delay;
+        }
+    }
     if (slot >= 0)
         dkQueuePresentImage(c->queue, c->swap, slot);
     else
@@ -1299,6 +1578,13 @@ int vkr_flip_submit(VkrContext *c)
                     c->gpu_max_ns / 1e6, c->gpu_samples, c->raw_draws,
                     (unsigned long long)(c->raw_bytes >> 10), c->raw_max >> 10, c->raw_fail, c->merged);
             c->merged = 0;
+            if (c->world)
+                fprintf(stderr, "[GRAPHICS] %up soft %u player %u rivals %u\n", scene_height[f->level],
+                        c->soft_draws, c->player_tags, c->tagged);
+            c->soft_draws = c->player_tags = c->tagged = 0;
+            if (c->trace_pacing && c->pace_budget)
+                fprintf(stderr, "[PACER] requested %.3f ms/frame\n", c->pace_ns / (1e6 * c->stat_frames));
+            c->pace_ns = 0;
             c->raw_draws = c->raw_fail = c->raw_max = 0;
             c->raw_bytes = 0;
             c->stat_frames = c->batches = c->fallback_vs = c->fallback_fs = 0;
@@ -1319,6 +1605,19 @@ int vkr_flip_submit(VkrContext *c)
     c->recording = false;
     c->rt = &c->main;
     c->frame = (c->frame + 1) % FRAMES;
+    c->camera = false;
+    Graphics next = graphics_current();
+    // Texture cache entries include all levels only when filtering is on.
+    if (!!next.af != !!c->graphics.af)
+        c->purge = true;
+    if (next.shadows != c->graphics.shadows) {
+        dkQueueWaitIdle(c->queue);
+        c->image_pos = c->shadow_base;
+        memset(c->shadows, 0, sizeof c->shadows);
+        c->nrt = 0;
+        c->serial++;
+    }
+    c->graphics = next;
     if (c->purge) {
         dkQueueWaitIdle(c->queue);
         memset(c->hash, 0, sizeof c->hash);
@@ -1363,9 +1662,117 @@ void vkr_info(VkrContext *c, uint32_t *w, uint32_t *h, uint32_t *msaa, uint64_t 
         *bytes = c->tex_pos;
 }
 
-/* This backend presents directly. No CPU copies or optional post effects. */
-void vkr_scene_set(VkrContext *c, const VkrScene *s) {}
-void vkr_scene_run(VkrContext *c) {}
+void vkr_scene_set(VkrContext *c, const VkrScene *s)
+{
+    c->scene = *s;
+    c->camera = true;
+}
+
+// Render into a separate image, then exchange the two color targets. Their
+// descriptors stay fixed, so the HUD can resume on the result without a copy.
+static void post_pass(VkrContext *c, DkShader *fs, VkrTex *dst, unsigned src, unsigned aux, unsigned lut)
+{
+    DkCmdBuf cmd = c->cmd;
+    visible(c, DkBarrier_Fragments);
+    DkImageView view;
+    dkImageViewDefaults(&view, &dst->image);
+    dkCmdBufBindRenderTarget(cmd, &view, NULL);
+    DkViewport vp = {0, 0, dst->w, dst->h, 0, 1};
+    DkScissor sc = {0, 0, dst->w, dst->h};
+    dkCmdBufSetViewports(cmd, 0, &vp, 1);
+    dkCmdBufSetScissors(cmd, 0, &sc, 1);
+    shaders(c, &c->screen, fs);
+    DkResHandle images[] = {dkMakeTextureHandle(src, fs == &c->occlusion ? 10 : 26),
+                            dkMakeTextureHandle(aux, fs == &c->motion ? 10 : 26),
+                            dkMakeTextureHandle(lut, fs == &c->motion ? 10 : 26)};
+    dkCmdBufBindTextures(cmd, DkStage_Fragment, 0, images, 3);
+    if (fs == &c->edges) {
+        const float black[4] = {0};
+        dkCmdBufClearColor(cmd, 0, DkColorMask_RGBA, black);
+    }
+    dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
+    if (dst == &c->temp) {
+        VkrTex prev = c->main.color;
+        c->main.color = c->temp;
+        c->temp = prev;
+    }
+}
+
+void vkr_scene_run(VkrContext *c)
+{
+    if ((!c->level && (!c->camera || !deko_post(c) || c->rt != &c->main)) || !c->recording)
+        return;
+    // Commit deferred scene geometry before postprocessing changes the
+    // target, consumes depth and rider tags or switches to the HUD.
+    flush_batch(c);
+    Graphics g = c->graphics;
+    unsigned off = reserve(c, 256, 256);
+    if (off == UINT32_MAX) {
+        if (c->level) {
+            swap_resolution(c, c->level);
+            c->level = 0;
+            bind_target(c, &c->main);
+        }
+        return;
+    }
+    if (g.smaa && !c->tables) {
+        if (!upload(c, &c->area, areaTexBytes, AREATEX_SIZE) ||
+            !upload(c, &c->search, searchTexBytes, SEARCHTEX_SIZE))
+            g.smaa = 0;
+        else
+            c->tables = true;
+    }
+    bool restore_scissor = c->scissor_valid;
+    DkScissor scissor = c->guest_scissor;
+    float p[56] = {0};
+    memcpy(p, c->scene.inv_m, sizeof c->scene.inv_m);
+    memcpy(p + 20, c->scene.prev_m, sizeof c->scene.prev_m);
+    p[36] = g.blur * 0.18f;
+    p[37] = c->main.color.w;
+    p[38] = c->main.color.h;
+    memcpy(p + 40, c->scene.rider_v, sizeof c->scene.rider_v);
+    p[16] = c->main.w;
+    p[17] = c->main.h;
+    p[18] = c->main.z;
+    p[19] = g.rcas * 0.25f;
+    stream_upload(c->cpu + off, p, sizeof p);
+    dkCmdBufBindUniformBuffer(c->cmd, DkStage_Fragment, 1, c->gpu + off, 256);
+    VkrDrawState state = {.write_mask = 15};
+    pipeline(c, &state, false);
+    if (c->camera && c->tags && !c->scene.off)
+        post_pass(c, &c->motion, &c->temp, c->main.color.id, c->main.depth.id, c->riders.id);
+    c->tags = false;
+    if (g.ssao && c->camera) {
+        post_pass(c, &c->occlusion, &c->ao, c->main.depth.id, 1, 1);
+        post_pass(c, &c->composite, &c->temp, c->main.color.id, c->ao.id, 1);
+    }
+    if (g.smaa) {
+        post_pass(c, &c->edges, &c->edge_map, c->main.color.id, 1, 1);
+        post_pass(c, &c->weights, &c->weight_map, c->edge_map.id, AREA, SEARCH);
+        post_pass(c, &c->blend, &c->temp, c->main.color.id, c->weight_map.id, 1);
+    }
+    bool scaled = c->level != 0;
+    if (scaled) {
+        unsigned source = c->main.color.id;
+        swap_resolution(c, c->level);
+        c->level = 0;
+        post_pass(c, g.fsr ? &c->easu : &c->upscale, &c->main.color, source, 1, 1);
+    }
+    if (g.rcas)
+        post_pass(c, &c->sharpen, &c->temp, c->main.color.id, 1, 1);
+    dkCmdBufBarrier(c->cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+    bind_target(c, &c->main);
+    if (scaled)
+        dkCmdBufClearDepthStencil(c->cmd, true, 1, 255, 0);
+    if (restore_scissor)
+        vkr_set_scissor(c, scissor.x, scissor.y, scissor.width, scissor.height);
+    c->rc_off = UINT32_MAX;
+    memset(c->handles, 0xff, sizeof c->handles);
+    c->fragment_push.alpha = UINT32_MAX;
+    if (c->stats && !(c->post_frames++ % 600))
+        fprintf(stderr, "[GRAPHICS] scene pass %u\n", c->post_frames);
+}
+
 void vkr_speedlines(VkrContext *c, float strength, float t, float x, float y) {}
 int vkr_read_back(VkrContext *c, uint8_t *p) { return 0; }
 const uint8_t *vkr_frame_pixels(VkrContext *c, int slot) { return NULL; }

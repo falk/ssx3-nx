@@ -12,7 +12,7 @@ else()
 endif()
 add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/shaders.h"
     COMMAND "${Python3_EXECUTABLE}" "${generator}" --uam "${UAM}" --out "${CMAKE_CURRENT_BINARY_DIR}" --embed ${profile_args}
-    DEPENDS "${generator}" ${shader_sources} ${profile_dep} VERBATIM)
+    DEPENDS post.frag fsr/ffx_a.h fsr/ffx_fsr1.h smaa/SMAA.hlsl "${generator}" ${shader_sources} ${profile_dep} VERBATIM)
 add_library(vkr STATIC renderer.c "${CMAKE_CURRENT_BINARY_DIR}/shaders.h")
 target_include_directories(vkr PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" ../vk)
 target_link_libraries(vkr PUBLIC deko3d nx stdc++ m)

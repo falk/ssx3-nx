@@ -23,14 +23,25 @@ VARIANTS = {
     "xbox.frag": [(), ("W_DEPTH",), ("TAGS",), ("W_DEPTH", "TAGS")],
     "crt.vert": [()],
     "crt.frag": [()],
-    "present.frag": [()],
+    "present.frag": [(), ("GRAPHICS_MENU",)],
+    "post.frag": [("OCCLUSION",), ("COMPOSITE",), ("SMAA", "EDGES"),
+                  ("SMAA", "WEIGHTS"), ("SMAA", "BLEND"), ("SHARPEN",), ("MOTION",),
+                  ("UPSCALE",), ("EASU",)],
     "scene.frag": [(), ("MS_DEPTH",)],
     "speedlines.frag": [()],
 }
 
 
 def convert(name, defines, key):
-    source = (SHADERS / name).read_text()
+    if name == "post.frag":
+        root = SHADERS.parents[1] / "deko"
+        source = (root / name).read_text()
+        for lib in ("smaa/SMAA.hlsl", "fsr/ffx_a.h", "fsr/ffx_fsr1.h"):
+            line = f'#include "{Path(lib).name}"'
+            active = "SMAA" in defines if lib.startswith("smaa") else "EASU" in defines
+            source = source.replace(line, (root / lib).read_text() if active else "")
+    else:
+        source = (SHADERS / name).read_text()
     source = source.replace("#extension GL_GOOGLE_include_directive : require", "")
     if '#include "scene_common.glsl"' in source:
         source = source.replace('#include "scene_common.glsl"',
@@ -40,6 +51,8 @@ def convert(name, defines, key):
         header += "#define SSX3_VERTEX_COLUMNS 1\n"
     if not key[0]:
         header += "#define DYNAMIC_COMBINERS 1\n"
+        if name == "xbox.frag":
+            header += "#define RIDER_MASK 1\n#define SOFT_SPRITE 1\n"
     source = source.replace("#version 450", header)
     source = source.replace("layout(push_constant)", "layout(std140, binding = 1)")
     source = source.replace("set = 0, ", "").replace("gl_VertexIndex", "gl_VertexID")
@@ -138,11 +151,22 @@ def profiles(path):
             if len(words) != 39 or words[0] != 1:
                 raise ValueError(f"Incomplete combiner {tag}")
             depth = label == "[FW]"
-            source = convert("xbox.frag", ("W_DEPTH",) if depth else (), words)
-            yield 2 if depth else 1, int(tag, 16), words, source, ()
-            # Same combiner key, separate shader for draws that cannot discard.
-            if not depth and words[38] == 0:
-                yield 3, int(tag, 16), words, convert("xbox.frag", ("EARLY_DEPTH",), words), ()
+            # Keep the original fragment shader for normal draws. The second
+            # target and the soft-particle depth sample are opt-in costs.
+            variants = [(0, ()), (2, ("RIDER_MASK",)), (4, ("RIDER_MASK", "SOFT_SPRITE"))]
+            # A conditional 2D clip emits KILL even on opaque geometry.
+            # The translucent variant also uses early, read-only depth.
+            if not depth:
+                variants.extend(((6, ("NO_CLIP2D",)), (8, ("NO_CLIP2D", "RIDER_MASK")),
+                                 (10, ("NO_CLIP2D", "TRANSLUCENT"))))
+            for offset, extra in variants:
+                defines = (("W_DEPTH",) if depth else ()) + extra
+                # Opaque, unclipped presets can write depth early. A draw
+                # with an alpha test must still discard before depth writes.
+                if offset in (6, 8) and words[38] == 0:
+                    defines += ("EARLY_DEPTH",)
+                source = convert("xbox.frag", defines, words)
+                yield (2 if depth else 1) + offset, int(tag, 16), words, source, ()
 
 
 def main():
@@ -179,7 +203,8 @@ def main():
             path = Path(name)
             suffix = "".join("_" + d.lower() for d in defines)
             symbol = path.stem + suffix + "_" + path.suffix[1:]
-            if args.embed and symbol not in {"xbox_vert", "xbox_vsh_vert", "xbox_frag", "xbox_w_depth_frag", "crt_vert", "present_frag"}:
+            if (args.embed and name not in ("post.frag", "present.frag") and
+                    symbol not in {"xbox_vert", "xbox_vsh_vert", "xbox_frag", "xbox_w_depth_frag", "crt_vert"}):
                 continue
             glsl = args.out / (path.stem + suffix + path.suffix)
             compile_shader(glsl, symbol, convert(name, defines, key))

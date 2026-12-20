@@ -67,6 +67,11 @@ static void stats_tick(void)
 #include "nv2a_backend.h"
 #include "nv2a_vsh_interp.h"
 #include "vkr.h"
+#ifdef SSX3_DEKO3D
+extern int deko_mips(VkrContext *);
+extern int deko_post(VkrContext *);
+extern int deko_blur(VkrContext *);
+#endif
 #include "vkr_backend.h"
 #include "vkr_hdtex.h"
 
@@ -795,15 +800,13 @@ static void bind_textures(VkrDrawState *st)
             size_t bytes;
             double t1 = s_stats ? now_ms() : 0;
             const void *p = nv2a_exec_tex_dxt(k, &dxt, &mips, &bytes);
-#ifdef SSX3_DEKO3D
-            /* The deko3d sampler only uses level zero on both paths. */
-            int ok = p != NULL;
-#else
             uint32_t big = ti.width > ti.height ? ti.width : ti.height;
             /* only a chain that goes down to 4 texels or less: a short or
              * missing one (glass at the start gates, 2026-11-25) shimmered into
              * lines at a distance, where the decode path's full chain does not */
             int ok = p && mips >= 1 && mips <= 16 && (big >> (mips - 1)) <= 4;
+#ifdef SSX3_DEKO3D
+            if (!deko_mips(s_vk)) ok = p != NULL;
 #endif
             if (p) {
                 /* [TEXDXT]: the first DXT textures each way, for tracing a
@@ -1981,6 +1984,13 @@ static void scene_flip(void)
     for (r = 0; r < 4; r++)
         for (k = 0; k < 4; k++)
             sc.inv_m[k * 4 + r] = (float)(inv[r][k] + (k == 3 ? inv[r][2] * (double)s_zmax : 0.0));
+#ifdef SSX3_DEKO3D
+    if (!deko_blur(s_vk)) {
+        have_prev = 0;
+        vkr_scene_set(s_vk, &sc);
+        return;
+    }
+#endif
     /* last frame's camera on this frame's eye-relative positions */
     for (r = 0; r < 4; r++) {
         double (*pm)[4] = have_prev ? prev : me;
@@ -2060,7 +2070,7 @@ static void scene_flip(void)
         static int prev_ok[MB_RIDERS];
         int i;
         for (i = 1; i < MB_RIDERS; i++) {
-            float rp[3];
+            float rp[3] = {0};
             double pos[3], ax, ay, bx, by;
             int ok = ssx3_RiderPos(i, rp);
             for (k = 0; k < 3; k++) pos[k] = rp[k];
@@ -2349,7 +2359,7 @@ static int be_draw(const Nv2aTarget *t, uint32_t prim, const Nv2aVshOutput *v, u
         }
         if (s_trace == 2)
             trace_draw(t, prim, v, n, &st);
-        if (n)
+        if (n && !offscreen)
             scene_before_2d(v[0].pos[3], v[0].pos[2]);
         t2 = s_stats ? now_ms() : 0;
         vkr_draw(s_vk, (const VkrVertex *)v, n, idx, k, &st);
@@ -2509,7 +2519,10 @@ static int be_draw_vsh_rows(const Nv2aTarget *t, uint32_t prim, const float *in,
         if (s_gl_on) gl_record(prim, n, NULL, offscreen, 1);
         bind_textures(&st);
         primlog(&st, n, 1);
-#ifndef SSX3_DEKO3D
+#ifdef SSX3_DEKO3D
+        if (!offscreen && !s_cam.valid && s_frame_ingame && !s_frame_split && deko_post(s_vk))
+            scene_camera(in, p);
+#else
         scene_camera(in, p);
 #endif
         {
@@ -2541,15 +2554,16 @@ static int be_draw_vsh_rows(const Nv2aTarget *t, uint32_t prim, const float *in,
         if (s_spike && !offscreen && topo == VKR_TOPO_TRIANGLES)
             spike_check(in, n, p, idx, k);
         st.rider = 0;
-#ifndef SSX3_DEKO3D
-        /* No motion-blur pass or rider tag attachment on deko3d. */
+#ifdef SSX3_DEKO3D
+        if (!offscreen && deko_blur(s_vk) && rider_program(p->hash)) {
+#else
         if (rider_program(p->hash)) {
+#endif
             st.rider = (int)rider_tag(in, p);
             if (st.rider == 255) s_rider_sharp++; else s_rider_blur++;
         }
-#endif
         s_draw_no++;
-        if (s_cam.valid && !s_scene_ran && n) {
+        if (s_cam.valid && !s_scene_ran && n && !offscreen) {
             float z0 = 0.0f, w0 = vsh_first_w(in, p, &z0);
             scene_before_2d(w0, z0);
         }

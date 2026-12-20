@@ -1,5 +1,11 @@
 #version 450
 
+#if defined(EARLY_DEPTH) || defined(TRANSLUCENT)
+// EARLY_DEPTH cannot discard. TRANSLUCENT can, but only runs with
+// read-only depth and no stencil. Both can reject before sampling.
+layout(early_fragment_tests) in;
+#endif
+
 /* NV2A register combiners, interpreted per pixel. A straight port of
  * nv2a_combiner.c (xemu psh.c rules). SPEC = 0: the combiner words come from
  * the uniform buffer, so one pipeline serves every state. SPEC = 1: they are
@@ -14,9 +20,17 @@ layout(location = 3) in vec4 v_tex0;
 layout(location = 4) in vec4 v_tex1;
 layout(location = 5) in vec4 v_tex2;
 layout(location = 6) in vec4 v_tex3;
+#ifndef NO_CLIP2D
 layout(location = 7) in float v_gx;
+#endif
 
 layout(location = 0) out vec4 out_color;
+#ifdef RIDER_MASK
+layout(location = 1) out float riderId;
+#endif
+#ifdef SOFT_SPRITE
+layout(binding = 4) uniform sampler2D opaqueDepth;
+#endif
 #ifdef TAGS
 /* Rider tags (vkr.c get_pipeline): out_color.a carries the draw's tag for the
  * scene pass's motion blur -- tag / 255: 255 player 1, 1..7 another rider,
@@ -200,7 +214,7 @@ vec4 unpack_argb(uint c)
 vec4 stage_fetch(int st, vec4 c, out bool kill)
 {
     uint mode = (stage_program() >> (uint(st) * 5u)) & 31u;
-    float q = c.w != 0.0 ? c.w : 1.0;
+    float q = mix(c.w, 1.0, c.w == 0.0);
     kill = false;
     if (mode == 0u)
         return vec4(0.0, 0.0, 0.0, 1.0);
@@ -226,8 +240,11 @@ vec4 stage_fetch(int st, vec4 c, out bool kill)
     if (mode == 1u || mode == 2u || mode == 3u) {
         vec2 uv = (c.xy / q) * rc.tex_scale[st].xy;
         vec4 r = texture(tex[st], uv);
+#ifndef DEKO3D
+        // The Switch backend has no HD replacements (vkr_tex_flags returns zero).
         if (rc.tex_scale[st].z < -0.5)          /* HD replacement, PS2 alpha scale */
             r.a = min(r.a * 2.0, 1.0);
+#endif
         return r;
     }
     if (mode == 4u)
@@ -276,11 +293,6 @@ void rc_stage(uint s, uint flags)
     R[0] = vec4(0.0);
 }
 
-#ifdef EARLY_DEPTH
-// Only specialized non-W draws with no alpha test or 2D clip.
-layout(early_fragment_tests) in;
-#endif
-
 void main()
 {
     /* Every sample, unless the alpha test below narrows it: a shader that
@@ -289,11 +301,11 @@ void main()
 #ifndef DEKO3D
     gl_SampleMask[0] = -1;
 #endif
-#ifndef EARLY_DEPTH
     /* Widescreen shows more than the Xbox's 4:3 screen: 2D the game parks
      * just off its edge (the B icon of the MCOMM Transport screen, panels
      * waiting to slide in) stays hidden, as on a TV. In guest coordinates,
      * so HUD elements moved to the wide frame's edges are kept. */
+#ifndef NO_CLIP2D
     if ((pc.point_sprite & 2u) != 0u && (v_gx < 0.0 || v_gx > 1.0))
         discard;
 #endif
@@ -305,8 +317,10 @@ void main()
         col = v_d0;
         if ((stage_program() & 31u) != 0u) {
             vec4 r = texture(tex[0], v_tex0.xy * rc.tex_scale[0].xy);
+#ifndef DEKO3D
             if (rc.tex_scale[0].z < -0.5)
                 r.a = min(r.a * 2.0, 1.0);
+#endif
             col *= r;
         }
     } else {
@@ -394,6 +408,30 @@ void main()
         if (!pass)
             discard;
     }
+#endif
+#ifdef RIDER_MASK
+    riderId = float(pc.tag)/255.0;
+#endif
+#ifdef SOFT_SPRITE
+    if ((pc.point_sprite & 4u) != 0u) {
+        // Relative separation in perspective depth, with a clear sky left opaque.
+        float surface=texelFetch(opaqueDepth,ivec2(gl_FragCoord.xy),0).r;
+        float particle=gl_FragCoord.z;
+#ifdef W_DEPTH
+        particle=pc.w_scale/gl_FragCoord.w;
+        float scale=max(particle,1e-6);
+#else
+        float scale=max(1.0-particle,1e-6);
+#endif
+        float fade=surface>=1.0 ? 1.0 : smoothstep(0.0,0.035,(surface-particle)/scale);
+        col.a*=fade;
+        if ((pc.point_sprite & 8u)!=0u) col.rgb*=fade;
+    }
+#endif
+#ifdef TRANSLUCENT
+    // SRC_ALPHA, ONE_MINUS_SRC_ALPHA leaves the destination unchanged.
+    if (col.a == 0.0)
+        discard;
 #endif
     out_color = col;
 #ifdef TAGS

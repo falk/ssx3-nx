@@ -22,8 +22,11 @@ python3 tools/frame_pacing.py --race --min-draws 900 build/bench/race.txt
 
 Check the clock lines and settings before comparing runs. The test profile
 uses handheld 720p, deko3d, CPU 1020 MHz, GPU 384 MHz and memory 1331 MHz.
-Draw distance is 0.85 with a dynamic minimum of 0.5. MSAA is 1x and HD
-textures are off. Keep the rest of the settings and the route identical.
+Switch uses the original Xbox draw distance, even with older settings files.
+For fixed 720p, pass both `SSX3NX_DRS=0` and `SSX3NX_FSR=0`. Use `1` for
+both to test the automatic defaults. Check the initial `[GRAPHICS]` line
+for the active settings and subsequent lines for scene heights. The HUD
+and output stay at 720p. Keep the remaining settings and route identical.
 
 Use Metro-City as the primary stress test. Check Snow Jam with
 `RECOMP_AUTONAV=race` for 150 seconds and Happiness with

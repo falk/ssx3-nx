@@ -50,12 +50,14 @@ SSX3NX_PS2_CONTROLS=1
 # as the game drew them, 2 = widescreen 3D with the menus kept 4:3.
 RECOMP_WIDESCREEN_MENUS=1
 
-# Native deko3d uses a single 720p sample and the original textures.
+# In Options or Pause, press Minus for Graphics. New installs use 4x AF,
+# dynamic resolution, FSR 1, medium RCAS, low blur, soft particles and
+# 256-pixel rider shadows. SMAA and SSAO start off. Save choices in-game.
+# SSX3NX_* graphics overrides are documented in README.md.
 RECOMP_RES=720
 RECOMP_WIDESCREEN=1
 SSX3NX_BOOST_LINES=0
 RECOMP_MSAA=1
-RECOMP_ANISO=0
 RECOMP_HDTEX=0
 RECOMP_CRT=0
 
@@ -76,9 +78,6 @@ SSX3NX_MEM_MHZ=1331.2
 SSX3NX_CLOCK_FORCE=1
 
 # Draw distance stays at 100% of the original Xbox game.
-
-# Rider shadow detail (1 = the original 128x128; higher costs a lot).
-RECOMP_SHADOW_RES=1
 
 # Frame rate. Physics and controls always run at 60 Hz underneath.
 # 3 = adaptive: races at a steady 30, going up to 60 while there is time
@@ -184,6 +183,9 @@ RECOMP_LOG_LEVEL=warn
 #SSX3NX_CPU_STATS=1
 # Full-rate deko3d uses display sync. Set 60 to also pace guest flips.
 #RECOMP_FLIP_HZ=60
+# In full-rate gameplay, let the GPU work while early frames wait up to
+# 4000 microseconds for presentation. Set 0 to disable or 2500 for the previous limit.
+#SSX3NX_PRESENT_US=4000
 # Log 60 successive CPU present intervals in microseconds per line,
 # and every 10 s the measured refresh rate and game clock lock ([VSYNC]).
 #SSX3NX_PACING_STATS=1

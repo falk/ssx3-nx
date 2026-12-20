@@ -45,11 +45,12 @@ def report(samples):
 
     fps = 1_000_000 * n / sum(ordered)
     outside = sum(abs(us - 1_000_000 / 60) > 1000 for us in ordered)
+    spikes = sum(us > 20_000 for us in ordered)
     long = sum(us >= 25_000 for us in ordered)
     return (f"{n} intervals, {fps:.3f} FPS, p50 {percentile(50):.3f} ms, "
             f"p95 {percentile(95):.3f} ms, p99 {percentile(99):.3f} ms, "
             f"worst {ordered[-1] / 1000:.3f} ms, {outside} outside 16.67 ± 1 ms, "
-            f"{long} at least 25 ms")
+            f"{spikes} over 20 ms, {long} at least 25 ms")
 
 
 def headroom(lines, race=False):

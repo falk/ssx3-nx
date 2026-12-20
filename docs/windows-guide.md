@@ -86,7 +86,11 @@ Your saves live in that hard disk (the `Partition*.img` files on the card): don'
 
 ## Settings
 
-`switch\ssx3nx\SSX 3 env.txt` on the SD card holds every setting with an explanation, for example skipping the long
+Open Options or pause a run, then press Minus for [Graphics](../README.md#graphics-on-switch).
+Use the D-pad to change a setting. A saves your choices to `graphics.cfg` beside the NRO.
+B or Minus cancels the changes.
+
+`switch\ssx3nx\SSX 3 env.txt` on the SD card controls settings such as skipping the long
 intro movie (`RECOMP_SKIP_INTRO=2`) or showing the frame rate (`RECOMP_FPS_OVERLAY=1`). Edit it with Notepad.
 
 ## If something goes wrong
@@ -96,5 +100,5 @@ intro movie (`RECOMP_SKIP_INTRO=2`) or showing the frame rate (`RECOMP_FPS_OVERL
 - **Docker Desktop did not start**: open it from the Start menu, wait until it says it's running, then press the button
   again.
 - **The build stops with "Killed" or stalls**: the PC is short of memory. Close other programs and press Build again.
-- **A problem with the game on the Switch**: see "If something goes wrong" in the [README](../README.md#if-something-goes-wrong).
+- **A problem with the game on the Switch**: see the [Switch troubleshooting notes](../switch/README.txt).
 - Still stuck? Open an [issue](https://github.com/falk/ssx3-nx/issues) and attach the log from `build\windows\`.

@@ -24,6 +24,54 @@ The build produces `dist/switch/ssx3nx/SSX3NX.nro`.
 See [Switch setup and controls](switch/README.txt) for installation and settings.
 See [hardware profiling](docs/profiling.md) for the automated Snow Jam test.
 
+Release builds leave SD logs untouched. Save games and settings still work.
+For diagnostics, use `nxlink -s` or a local [Debug or Profile build](docs/building.md#switch-logging).
+
+## Graphics on Switch
+
+In the deko3d build, open **Options** from the main menu or pause a run. Press **−** for **Graphics**.
+Use the D-pad to select a row and change its value. **A** applies all changes and saves them to
+`graphics.cfg` beside the NRO. **B** or **−** discards the edits.
+
+| Setting | Choices | Effect |
+|---|---|---|
+| Filtering | Off, mipmaps, 2×, 4× or 8× AF | Mipmaps reduce shimmer. Anisotropic filtering keeps sloping surfaces sharp. |
+| SMAA | Off, 1× | Smooths jagged edges. |
+| SSAO | Off, half resolution | Adds contact shadows. |
+| RCAS | Off, low, medium, high | Sharpens the final scene, including upscaled frames. |
+| Dynamic res | Off, auto | Adapts the scene between 720p, 630p, 540p and 450p based on GPU time. |
+| FSR 1 | Off, EASU | Reconstructs a 720p picture from a smaller scene using edge-adaptive upscaling. |
+| Motion blur | Off, low, medium, high | Uses camera motion for scenery and individual screen velocities for identified rival riders and boards. Keeps the player sharp. |
+| Soft particles | Off, on | Fades snow-spray point sprites where they intersect the ground. |
+| Shadows | 128, 256, 512 | Sets the side length in pixels of the square rider shadow maps. Larger maps use linear filtering. |
+
+For **native 720p**, set **Dynamic res** and **FSR 1** to **Off**.
+With only FSR enabled, the input stays at 540p. With both on, FSR runs only on reduced-resolution frames.
+Dynamic res alone uses bilinear upscaling. RCAS strength is independent. The HUD is drawn at 720p after the
+scene pass. Filtering and shadows also work in split screen. The other enhancements target single-player runs.
+
+**Defaults** are 4× AF, dynamic resolution, FSR 1, medium RCAS, low motion blur, soft particles and
+256-pixel shadows. SMAA and SSAO start off. Existing saved choices take priority over these defaults.
+Older four-setting files keep their choices and get the defaults for the five new rows.
+The deko3d graphics menu supersedes the old `RECOMP_ANISO` and `RECOMP_SHADOW_RES=1` template values.
+Combining every effect can drop the frame rate below 60 FPS even at the lowest dynamic resolution.
+
+For testing, launch overrides take precedence over saved choices. Use `SSX3NX_AF=0/1/2/4/8`
+(1 selects mipmaps), `SSX3NX_SMAA=0/1`, `SSX3NX_SSAO=0/1` and `SSX3NX_RCAS=0/1/2/3`.
+The new overrides are `SSX3NX_DRS=0/1`, `SSX3NX_FSR=0/1`, `SSX3NX_BLUR=0/1/2/3`,
+`SSX3NX_SOFT=0/1` and `SSX3NX_SHADOWS=0/1/2` (128/256/512).
+The [SMAA shader and lookup tables](src/deko/smaa/LICENSE.txt) and
+[AMD FidelityFX FSR 1](src/deko/fsr/ffx_fsr1.h) are used under the MIT license.
+
+## Frame pacing
+
+During 60 FPS gameplay, early frames can wait up to 4 ms before presentation while the GPU works.
+Late frames go straight to presentation. The wait uses the display clock and turns off in menus or
+when using the 30 FPS or adaptive modes. Set `SSX3NX_PRESENT_US=0` to disable it.
+Use `SSX3NX_PRESENT_US=2500` for a 2.5 ms limit.
+For diagnostics, `SSX3NX_PACING_STATS=1` logs the intervals between CPU returns from presentation.
+These timings include queue waits and cannot measure when frames appear on screen.
+
 ## Credits and acknowledgments
 
 SSX3NX stands on the work of these projects and people:

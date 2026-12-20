@@ -2375,6 +2375,20 @@ const char *ssx3_ScreenNow(void)
     return screen_name_now();
 }
 
+#ifdef SSX3_DEKO3D
+/* g_ssx3_ui_screen_ptr remembers even a closed screen. Only accept the
+ * active Options or Pause screen, with the original object still alive. */
+int ssx3_GraphicsScreen(void)
+{
+    uint32_t scr = g_ssx3_ui_screen_ptr;
+    if (!scr || MEM32(scr) != g_ssx3_ui_screen_vt || ((MEM16(scr + 0x1C) >> 8) & 63) != 5)
+        return 0;
+    if (ssx3_InGame())
+        return MEM32(scr) == 0x002981D8u ? 1 : 0;
+    return g_ssx3_ui_screen_id == 24 && MEM32(scr + 0xC) == 24 ? 2 : 0;
+}
+#endif
+
 static void screen_note(uint32_t scr)
 {
     if (scr && ((MEM16(scr + 0x1C) >> 8) & 0x3F) == 5 && MEM32(scr) != SSX3_HUD_SCREEN_VT) {
