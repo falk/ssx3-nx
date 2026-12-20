@@ -58,7 +58,7 @@ void graphics_init(void)
     FILE *f = fopen(path, "r");
     // Defaults in save-file units. Older Switch env files always set
     // RECOMP_ANISO=0 and RECOMP_SHADOW_RES=1, even for a fresh install.
-    static const unsigned defaults[ROWS] = {4, 0, 0, 2, 1, 1, 1, 1, 1};
+    static const unsigned defaults[ROWS] = {4, 0, 0, 2, 0, 0, 1, 1, 1};
     unsigned v[ROWS];
     memcpy(v, defaults, sizeof v);
     int loaded = 0;

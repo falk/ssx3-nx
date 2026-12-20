@@ -65,8 +65,8 @@ Open Options from the main menu or pause a run, then press Minus for
 Graphics. Change settings with the D-pad. A saves them to graphics.cfg
 beside the NRO. B or Minus cancels the changes.
 
-For native 720p, turn off both Dynamic Res and FSR 1. The defaults use
-both to keep frame times steadier when the scene gets busy.
+New installations use native 720p. Dynamic Res and FSR 1 are optional.
+If you previously saved either setting, turn both off for native 720p.
 
 For other settings, edit "SSX 3 env.txt".
 Set RECOMP_SKIP_INTRO=2 to skip the long intro.

@@ -50,9 +50,9 @@ SSX3NX_PS2_CONTROLS=1
 # as the game drew them, 2 = widescreen 3D with the menus kept 4:3.
 RECOMP_WIDESCREEN_MENUS=1
 
-# In Options or Pause, press Minus for Graphics. New installs use 4x AF,
-# dynamic resolution, FSR 1, medium RCAS, low blur, soft particles and
-# 256-pixel rider shadows. SMAA and SSAO start off. Save choices in-game.
+# In Options or Pause, press Minus for Graphics. New installs use native
+# 720p, 4x AF, medium RCAS, low blur, soft particles and 256-pixel rider
+# shadows. Dynamic resolution, FSR 1, SMAA and SSAO start off.
 # SSX3NX_* graphics overrides are documented in README.md.
 RECOMP_RES=720
 RECOMP_WIDESCREEN=1

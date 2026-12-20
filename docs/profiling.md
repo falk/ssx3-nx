@@ -24,7 +24,7 @@ Check the clock lines and settings before comparing runs. The test profile
 uses handheld 720p, deko3d, CPU 1020 MHz, GPU 384 MHz and memory 1331 MHz.
 Switch uses the original Xbox draw distance, even with older settings files.
 For fixed 720p, pass both `SSX3NX_DRS=0` and `SSX3NX_FSR=0`. Use `1` for
-both to test the automatic defaults. Check the initial `[GRAPHICS]` line
+both to test automatic scaling with FSR. Check the initial `[GRAPHICS]` line
 for the active settings and subsequent lines for scene heights. The HUD
 and output stay at 720p. Keep the remaining settings and route identical.
 
@@ -67,6 +67,29 @@ comparison cannot isolate the cost of scaling. Across all three runs the
 renderer merged 36–39% of incoming draws and reported no failed raw vertex
 uploads. None of the recorded intervals reached 25 ms. These measurements
 do not establish a locked 60 FPS at scanout.
+
+## Metro-City with native 720p by default
+
+The renderer now reuses the HUD test for the scene boundary. When the
+test has already routed all draws with W equal to 1 to the CPU path,
+the remaining world draws can skip a second position calculation.
+With HUD anchoring disabled, the original scene check still runs.
+
+Two 90-second Release runs used the same handheld clocks and effects as
+above, without resolution overrides. The busy subset uses the same
+`--race` window filtered with `--min-draws 900`.
+
+| Run | Intervals | FPS | p95 ms | p99 ms | Worst ms | Over 20 ms | Busy intervals | Busy FPS |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Previous native | 4,080 | 59.821 | 17.076 | 18.136 | 20.591 | 2 | 432 | 58.719 |
+| Native default 1 | 4,080 | 59.979 | 16.810 | 17.334 | 18.961 | 0 | 883 | 59.871 |
+| Native default 2 | 4,080 | 59.992 | 16.751 | 16.967 | 18.447 | 0 | 441 | 59.852 |
+
+All 139 periodic scene samples across the two new runs were 720p.
+Update plus render p90 was 15.0 and 15.2 ms. GPU peaks were 15.27
+and 15.35 ms. The two runs averaged 617 and 456 incoming draws per
+frame. Both improved on the previous busy sample, though the routes
+varied and some CPU present intervals still exceeded 16.67 ms.
 
 ## Reading the results
 

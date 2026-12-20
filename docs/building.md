@@ -127,7 +127,7 @@ The port caps handheld and docked CPU requests at 1020 MHz, including requests f
 The Switch build keeps the original Xbox draw distance even with older settings files.
 The default 60 FPS mode uses display sync and waits up to 4 ms before presenting early frames.
 Physics runs at 60 Hz. Set `SSX3NX_PRESENT_US=0` to measure display sync alone.
-For native 720p, set `SSX3NX_DRS=0` and `SSX3NX_FSR=0` together.
+To force the native 720p default over saved settings, set `SSX3NX_DRS=0` and `SSX3NX_FSR=0` together.
 Set `RECOMP_FLIP_HZ=60` to compare against the previous software limiter with display sync.
 
 Enable `SSX3NX_PACING_STATS=1` to log 60 intervals per `[PACE]` line in microseconds.

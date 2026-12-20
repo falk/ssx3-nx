@@ -2473,7 +2473,8 @@ static int be_draw_vsh_rows(const Nv2aTarget *t, uint32_t prim, const float *in,
      * draws are 2D: vertex 0 run on the CPU, w == 1. (A size limit decided
      * it before -- a text batch that grew past it went back to the middle
      * for a frame: the HUD jumped between the edge and the 4:3 middle.) */
-    if (!offscreen && hud_edges_on() && draw_is_2d(in, p))
+    const int hud_checked = !offscreen && hud_edges_on();
+    if (hud_checked && draw_is_2d(in, p))
         return 0;
     spike_init();
     /* The executor already produced dense row indices. Keep them intact
@@ -2563,7 +2564,10 @@ static int be_draw_vsh_rows(const Nv2aTarget *t, uint32_t prim, const float *in,
             if (st.rider == 255) s_rider_sharp++; else s_rider_blur++;
         }
         s_draw_no++;
-        if (s_cam.valid && !s_scene_ran && n && !offscreen) {
+        /* The HUD path above already diverted every w == 1 draw to be_draw,
+         * which handles the scene boundary. Don't run the position interpreter
+         * again for world geometry that passed the scalar projection test. */
+        if (!hud_checked && s_cam.valid && !s_scene_ran && n && !offscreen) {
             float z0 = 0.0f, w0 = vsh_first_w(in, p, &z0);
             scene_before_2d(w0, z0);
         }
