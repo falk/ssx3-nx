@@ -40,6 +40,34 @@ Apply those targets to the full race window. For a closer comparison,
 run both builds with draw tracing and compare the intervals at 900 or
 more draws. Even at equal draw counts, geometry and shader costs can vary.
 
+## SDK graphics benchmarks on Switch Lite
+
+The same Release build with the changes in `ce3ff47` ran all three races at
+1020/384/1331 MHz with the display clock active and a 4 ms early presentation
+limit. The tests used 4× AF, medium RCAS, low motion blur, soft particles
+and 256-pixel shadows. SMAA and SSAO were off. Snow Jam ran for 150 seconds
+and Metro-City for 90 seconds, including startup. Each row covers one run
+and uses the full `--race` window of CPU present intervals.
+
+| Course and mode | Intervals | FPS | p95 ms | p99 ms | Worst ms | Over 20 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Snow Jam, native | 7,680 | 59.996 | 16.757 | 16.931 | 18.511 | 0 |
+| Metro-City, native | 4,080 | 59.821 | 17.076 | 18.136 | 20.591 | 2 |
+| Metro-City, automatic | 4,080 | 59.649 | 17.553 | 18.310 | 19.853 | 0 |
+
+Every periodic scene sample in the native runs was 720p. Both long intervals
+on Metro-City came in the first five seconds of the measured window. With
+dynamic resolution and FSR enabled, Metro-City sampled 720p three times,
+630p 13 times, 540p 51 times and 450p twice. These are snapshots taken
+roughly once per second.
+
+The automatic run averaged 799 incoming draws per frame versus 460 in the
+native run. The two routes put different loads on the renderer, so this
+comparison cannot isolate the cost of scaling. Across all three runs the
+renderer merged 36–39% of incoming draws and reported no failed raw vertex
+uploads. None of the recorded intervals reached 25 ms. These measurements
+do not establish a locked 60 FPS at scanout.
+
 ## Reading the results
 
 - `[PACE]` measures intervals between CPU presents. The analysis starts after
