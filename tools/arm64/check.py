@@ -7,7 +7,8 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
-TK = Path(os.environ.get("TK", ROOT.parent / "xboxrecomp")).resolve()
+LOCAL_TK = ROOT / "build/xboxrecomp"
+TK = Path(os.environ.get("TK", LOCAL_TK if LOCAL_TK.is_dir() else ROOT.parent / "xboxrecomp")).resolve()
 DK = Path(os.environ.get("DEVKITPRO", "/opt/devkitpro")).resolve()
 KERNEL = TK / "src/kernel"
 
@@ -36,6 +37,14 @@ def local_sources():
                 if name == "sub_001F95F0":
                     terrain = extract(fn, "loc_001F97F2: ;", "loc_001F992C: ;")
                     continue
+                if name == "sub_002381C0":
+                    # Run the entire SDK routine with and without the packet guard.
+                    start = "loc_0023822F: ;\n"
+                    if "ssx3_StreamAttributes(ebp)" not in fn:
+                        raise SystemExit("Missing stream guard. Run tools/gen_guards.py src/recomp/gen/*.c.")
+                    guard = extract(fn, start, "#endif\n") + "#endif\n"
+                    yield fn.replace(guard, start).replace(name, "ref_streams", 1)
+                    fn = fn.replace("ssx3_StreamAttributes(ebp)", "(stream_hit = ssx3_StreamAttributes(ebp))")
                 if name.endswith("_gen"):
                     fn = fn.replace(name, "ref_" + name[:-4], 1)
                 yield fn
@@ -106,6 +115,11 @@ def material_sources(gen):
     }"""
     for addr in sorted(deps - names - {"00238140"}):
         yield f"X86_FUNC(xbe_sub_{addr}) {{ __builtin_trap(); }}"
+    # Verify the generated entry takes the fast path only for safe inputs.
+    join = "if (x86_edi) goto ssx_stream_indexed;"
+    if bodies["002381C0"].count(join) != 1:
+        raise SystemExit("Missing SDK stream update. Run build_switch.sh first.")
+    bodies["002381C0"] = bodies["002381C0"].replace(join, "sdk_stream_hit = true; " + join)
     # Keep the translated lookup on the reference side only.
     yield "X86_EXTERN_FUNC(ref_bind);"
     for addr in ("001EB1D0", "00200FC0"):

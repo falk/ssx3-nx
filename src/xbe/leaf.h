@@ -35,6 +35,8 @@ static inline float* ssx_floats(uint32_t a) {
 // operation before writing and only need the volatile output registers.
 extern "C" int ssx_attribute(uint32_t, uint32_t*, uint32_t*, uint32_t*);
 extern "C" int ssx_bind_stream(uint32_t, uint32_t*, uint32_t*, uint32_t*);
+extern "C" int ssx_stream_attributes(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+                                     int*, uint32_t*, uint32_t*);
 extern "C" int ssx_index_packet(uint32_t, uint32_t*, uint32_t*, uint32_t*, void*);
 
 // A null layout releases the current vertex streams without writing a

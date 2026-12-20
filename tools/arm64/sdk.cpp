@@ -241,5 +241,29 @@ extern "C" int sdk_scalars() {
 }
 
 #ifdef TEST_MATERIAL
+static bool sdk_stream_hit;
 #include "material.h"
+
+extern "C" int sdk_stream_update(uint32_t* regs, int* budget) {
+    native_leaves = true;
+    sdk_stream_hit = false;
+    X86Context c{};
+    c.host = budget;
+    c.esp = regs[0];
+    c.eax = regs[1];
+    c.ecx = regs[2];
+    c.edx = regs[3];
+    c.ebx = regs[4];
+    c.esi = regs[5];
+    c.edi = regs[6];
+    c.ebp = regs[7];
+    xbe_sub_002381C0(c, ssx_ptr(0));
+    if (c.ebx != regs[4] || c.esi != regs[5] || c.edi != regs[6] || c.ebp != regs[7])
+        __builtin_trap();
+    regs[0] = c.esp;
+    regs[1] = c.eax;
+    regs[2] = c.ecx;
+    regs[3] = c.edx;
+    return sdk_stream_hit;
+}
 #endif

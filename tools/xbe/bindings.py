@@ -22,14 +22,15 @@ for f in gen.glob('x86_recomp.*.cpp'):
             special.add(int(body[:8],16))
 originals = set()
 kept = []
+sdk_guards = {'sub_001F95F0': 'ssx3_TerrainAttributes', 'sub_002381C0': 'ssx3_StreamAttributes'}
 for f in sorted(legacy.glob('recomp_[0-9]*.c')):
     for m in re.finditer(r'^void (\w+)\(void\)\n\{.*?^\}', f.read_text(), re.M | re.S):
         name = m[1]
         originals.add(name)
-        if name == 'sub_001F95F0' and 0x1F95F0 not in special:
-            # prepare.py inserts this guard directly into the SDK translation.
-            if m[0].count('gen_guards:') != 1 or 'ssx3_TerrainAttributes' not in m[0]:
-                raise ValueError('Unexpected terrain guards')
+        # prepare.py inserts these guards directly into SDK register locals.
+        if name in sdk_guards and int(name[4:], 16) not in special:
+            if m[0].count('gen_guards:') != 1 or sdk_guards[name] not in m[0]:
+                raise ValueError(f'Unexpected guards for {name}')
             continue
         if 'gen_guards:' in m[0] or (name.startswith('sub_') and int(name[4:12],16) in special):
             kept.append(m[0])

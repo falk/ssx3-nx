@@ -5058,15 +5058,24 @@ void sub_00232FC0(void)
 extern void sub_00231470_gen(void);
 
 #ifdef SSX3_ARM_MATH
+/* Low RAM and the high contiguous window can refer to the same bytes. */
+static inline int stream_overlap(uint32_t a, unsigned na, uint32_t b, unsigned nb)
+{
+    a &= 0x7fffffffu;
+    b &= 0x7fffffffu;
+    return a < b + nb && b < a + na;
+}
+
 /* A base-vertex change rebinds up to sixteen stream addresses before the
  * indices. Build the optional format packet and address pairs locally so
- * invalid declarations and ring wraps can still take the guest path. */
-static unsigned race_stream_words(uint32_t *words, uint32_t dev, uint32_t state, uint32_t base)
+ * invalid declarations and ring wraps can still take the guest path.
+ * Only the standalone update needs the final EDX and scratch stack. */
+static inline __attribute__((always_inline))
+unsigned race_stream_words(uint32_t *words, uint32_t decl, uint32_t map, uint32_t state,
+                           uint32_t base, uint32_t sp, uint32_t put, uint32_t *out_edx)
 {
-    if (!race_ram(dev, 0x794)) return UINT32_MAX;
-    uint32_t decl = MEM32(dev + 0x790);
-    if (!race_ram(decl, 0x114)) return UINT32_MAX;
-    const uint8_t *order = (const uint8_t *)race_ptr(0x335920 + (MEM32(decl + 4) & 16));
+    const uint8_t *order = (const uint8_t *)race_ptr(map);
+    uint32_t last = 0;
     unsigned count = 0;
     if (state & 0x10) {
         words[0] = 0x401760;
@@ -5075,6 +5084,7 @@ static unsigned race_stream_words(uint32_t *words, uint32_t dev, uint32_t state,
     for (unsigned i = 0; i < 16; ++i) {
         if (order[i] >= 16) return UINT32_MAX;
         uint32_t attr = decl + 0x14 + 16 * order[i];
+        last = base ? decl : attr - 0x14;
         uint32_t fmt = MEM32(attr + 8);
         if (fmt == 2 && !(state & 0x10)) continue;
         uint32_t slot = MEM32(attr);
@@ -5083,13 +5093,56 @@ static unsigned race_stream_words(uint32_t *words, uint32_t dev, uint32_t state,
         uint32_t stride = MEM32(stream);
         if (state & 0x10) words[i + 1] = fmt + (stride << 8);
         if (fmt == 2) continue;
+        if (base) last = stream;
         uint32_t buffer = MEM32(stream + 8);
         if (!buffer) continue;
         if (!race_ram(buffer, 8)) return UINT32_MAX;
+        if (out_edx && (stream_overlap(put, state & 0x10 ? 196 : 128, buffer, 8) ||
+                        stream_overlap(sp, 36, buffer, 8))) return UINT32_MAX;
         words[count++] = 0x41720 + 4 * i;
         words[count++] = MEM32(buffer + 4) + MEM32(stream + 4) + MEM32(attr + 4) + base * stride;
     }
+    if (out_edx) *out_edx = last;
     return count;
+}
+
+/* PAL 002381C0 at 0023822F, after dirty state and ring reservation. Keep
+ * both original PUT epilogues and the SDK caller's live register locals.
+ * A pending yield or overlapping buffers need the original guest loops. */
+int ssx_stream_attributes(uint32_t order, uint32_t sp, uint32_t put, uint32_t base,
+                          uint32_t state, int *budget, uint32_t *out_ecx, uint32_t *out_edx)
+{
+    int loops = state & 0x10 ? 32 : 16;
+    unsigned bytes = state & 0x10 ? 196 : 128;
+    if (!budget || *budget < loops || !race_ram(sp, 36) || !race_ram(put, bytes) ||
+        (order != 0x335920 && order != 0x335930))
+        return 0;
+    uint32_t decl = MEM32(sp + 16), dev = MEM32(sp + 24);
+    if (!race_ram(decl, 0x110) || !race_ram(dev, 8) || put + bytes > MEM32(dev + 4))
+        return 0;
+    if ((put & 0x7fffffffu) < 0x335940 || (sp & 0x7fffffffu) < 0x335940 ||
+        stream_overlap(put, bytes, sp, 36) || stream_overlap(put, bytes, decl, 0x110) ||
+        stream_overlap(sp, 36, decl, 0x110))
+        return 0;
+
+    uint32_t words[49];
+    unsigned count = race_stream_words(words, decl, order, state, base, sp, put, out_edx);
+    if (count == UINT32_MAX) return 0;
+    memcpy(race_ptr(put), words, count * 4);
+    if (base) ST32(sp + 20, 16);
+    *budget -= loops;
+    *out_ecx = put + count * 4;
+    return 1;
+}
+
+int ssx3_StreamAttributes(uint32_t order)
+{
+    uint32_t c, d;
+    if (!native_render_on() || !ssx_stream_attributes(order, g_esp, g_eax, g_edi, g_ebx,
+                                                       &g_loop_budget, &c, &d)) return 0;
+    g_ecx = c;
+    g_edx = d;
+    return 1;
 }
 
 /* The SDK streams 16-bit index pairs in aligned packets. Keep the
@@ -5114,9 +5167,12 @@ int ssx_index_packet(uint32_t sp, uint32_t *out_eax, uint32_t *out_ecx, uint32_t
         put + size >= MEM32(dev + 4) + 512 ||
         !(put + size <= src || src + 2*n <= put)) return 0;
     if (rebind) {
-        if (put >= MEM32(dev + 4)) return 0;
+        if (put >= MEM32(dev + 4) || !race_ram(dev, 0x794)) return 0;
+        uint32_t decl = MEM32(dev + 0x790);
+        if (!race_ram(decl, 0x114)) return 0;
+        uint32_t order = 0x335920 + (MEM32(decl + 4) & 16);
         uint32_t words[49];
-        unsigned count = race_stream_words(words, dev, state, base);
+        unsigned count = race_stream_words(words, decl, order, state, base, 0, 0, NULL);
         if (count == UINT32_MAX) return 0;
         ST32(dev + 32, base);
         memcpy(race_ptr(put), words, count * 4);

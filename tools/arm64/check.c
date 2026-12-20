@@ -30,6 +30,7 @@ void sub_00234B30(void) { __builtin_trap(); }
 void sub_00238140(void) { __builtin_trap(); }
 void sub_00234D50(void) { __builtin_trap(); }
 static void put(uint32_t value);
+static int stream_hit;
 #define SSX3_TERRAIN 1
 #include "local.h"
 
@@ -364,6 +365,110 @@ static int test_draw(void)
         }
     }
     return fail;
+}
+
+/* Compare the complete SDK stream update, including the saved frame, dirty
+ * bits, register file and loop budget. Short rings and imminent yields must
+ * fall back without disturbing the original loop. */
+struct stream_result {
+    uint32_t regs[8], stack[10], packet[52], device[10], dirty;
+    xbox_guest_ts thread;
+};
+
+#ifdef TEST_MATERIAL
+static void sdk_streams(void)
+{
+    extern int sdk_stream_update(uint32_t *, int *);
+    uint32_t regs[] = {g_esp, g_eax, g_ecx, g_edx, g_ebx, g_esi, g_edi, g_seh_ebp};
+    stream_hit = sdk_stream_update(regs, &g_loop_budget);
+    g_esp = regs[0];
+    g_eax = regs[1];
+    g_ecx = regs[2];
+    g_edx = regs[3];
+}
+#endif
+
+static void run_streams(struct stream_result *out, unsigned j, fn func)
+{
+    const uint32_t dev = 0x24b0e0, layout = 0x510000, sp = 0x6fff00;
+    uint32_t put_va = 0x540000 + 4*((j >> 2) & 7);
+    uint32_t flags = ((j & 1) << 4) | ((j & 4) << 3) | ((j & 8) << 28) | ((j >> 6) & 0x40);
+    uint32_t base = j & 2 ? j * 0x5ba931u : 0;
+    unsigned mode = (j >> 5) & 7;
+    memset(&ctx, 0x37, sizeof ctx);
+    g_esp = sp;
+    g_ebp = 0x6199c4;
+    g_seh_ebp = 0x618ffc;
+    g_eax = g_ebx = g_esi = 0xabc302;
+    g_edi = g_edx = 0x937512;
+    g_ecx = dev;
+    g_fp_top = j & 7;
+    g_df = j & 1;
+    g_loop_budget = ((j & 1) ? 32 : 16) - (mode == 2);
+    memset(ram + sp - 32, 0x23, sizeof out->stack);
+    memset(ram + put_va - 4, 0x68, sizeof out->packet);
+    ST32(sp + 4, base);
+    ST32(0x24ac38, flags);
+    ST32(dev, put_va);
+    ST32(dev + 4, put_va + ((j & 1) ? 196 : 128) - 4*(mode == 1));
+    ST32(dev + 32, base + 1);
+    ST32(dev + 0x790, layout);
+    ST32(layout + 4, j & 0x10);
+    for (unsigned i = 0; i < 16; ++i) {
+        uint32_t buf = 0x520000 + i*16;
+        uint32_t a = layout + 0x14 + i*16;
+        uint32_t v = (j * 179u + i) * 1664525u + 1013904223u;
+        ST8(0x335920 + (j & 0x10) + i, (i + (j >> 8)) & 15);
+        ST32(a, (v >> 19) & 15);
+        ST32(a + 4, v);
+        ST32(a + 8, mode == 4 ? 0x42 : mode == 5 || (v >> 21) % 3 ? 2 : 0x42);
+        ST32(0x24d598 + i*12, 4 * (i + 1));
+        ST32(0x24d59c + i*12, v >> 5);
+        ST32(0x24d5a0 + i*12, mode == 4 || (v >> 16) % 5 ? buf : 0);
+        ST32(buf + 4, v ^ 0x01234567u);
+    }
+    if (mode == 3) {
+        /* Detect an alias on the last attribute after staging earlier ones. */
+        uint32_t last = layout + 0x14 + 16 * ((15 + (j >> 8)) & 15);
+        ST32(last, 0);
+        ST32(last + 8, 0x42);
+        ST32(0x24d5a0, put_va | (j & 0x100 ? 0x80000000u : 0));
+    }
+    func();
+    uint32_t regs[] = {g_esp, g_eax, g_ecx, g_edx, g_ebx, g_esi, g_edi, g_fp_top};
+    memcpy(out->regs, regs, sizeof regs);
+    memcpy(out->stack, ram + sp - 32, sizeof out->stack);
+    memcpy(out->packet, ram + put_va - 4, sizeof out->packet);
+    memcpy(out->device, ram + dev, sizeof out->device);
+    out->dirty = MEM32(0x24ac38);
+    out->thread = ctx;
+}
+
+static int test_streams(void)
+{
+    uintptr_t saved_page = g_xbox_pagemap[0x805];
+    g_xbox_pagemap[0x805] = (uintptr_t)ram - 0x80000000u;
+    for (unsigned j = 0; j < 8192; ++j) {
+        struct stream_result ref = {0}, fast = {0};
+        run_streams(&ref, j, ref_streams);
+        stream_hit = -1;
+        run_streams(&fast, j, sub_002381C0);
+        unsigned mode = (j >> 5) & 7;
+        int expected = mode == 0 || mode >= 4;
+        if (stream_hit != expected || memcmp(&ref, &fast, sizeof ref)) {
+            put(j);
+            return 1;
+        }
+#ifdef TEST_MATERIAL
+        run_streams(&fast, j, sdk_streams);
+        if (stream_hit != expected || memcmp(&ref, &fast, sizeof ref)) {
+            put(j);
+            return 2;
+        }
+#endif
+    }
+    g_xbox_pagemap[0x805] = saved_page;
+    return 0;
 }
 
 /* Check every supported index count at all eight word offsets. */
@@ -745,6 +850,7 @@ void _start(void)
     check(test_stream(), 5);
     check(test_memory(), 6);
     check(test_terrain(), 7);
+    check(test_streams(), 15);
     check(test_batch(), 10);
     check(test_patch(), 14);
 #ifdef TEST_SDK

@@ -50,10 +50,27 @@ for f in [gen/'x86_recomp_shared.h', *gen.glob('*.cpp')]:
         text = re.sub(r'^(\s*X86_PUSHL\(0x23148Du\); \{ [^{}\n]*'
                       r'xbe_sub_002381C0\(ctx, base\); [^{}\n]*\})$',
                       r'\1\n\tif (ssx_submit_indices(ctx, base)) return;', text, flags=re.M)
+        # Keep the driver's dirty-state call and both PUT epilogues in
+        # the SDK. At the joins only ECX and EDX survive the packet loops.
+        if 'X86_FUNC(__imp__xbe_sub_002381C0)' in text:
+            start = 'loc_0023822F:\n\t// 0023822F test bl, 0x10'
+            plain = '\t// 002382C8 mov eax, [esp+0x18]'
+            indexed = '\t// 00238341 mov eax, [esp+0x18]'
+            if not all(text.count(marker) == 1 for marker in (start, plain, indexed)):
+                raise ValueError('Unexpected stream update sequence')
+            text = text.replace(plain, 'ssx_stream_plain:\n' + plain)
+            text = text.replace(indexed, 'ssx_stream_indexed:\n' + indexed)
+            text = text.replace('loc_0023822F:', 'loc_0023822F:\n'
+                                '\tif (native_leaves && ssx_stream_attributes('
+                                'x86_ebp, x86_esp, x86_eax, x86_edi, x86_ebx, '
+                                'static_cast<int*>(ctx.host), &x86_ecx, &x86_edx)) {\n'
+                                '\t\tif (x86_edi) goto ssx_stream_indexed;\n'
+                                '\t\tgoto ssx_stream_plain;\n\t}')
         # Constant cache and pushbuffer uploads in the PAL renderer.
         text = re.sub(r'(// (?:00232301|0023223B) rep movsd\n[^\n]*?)x86_rep_movs\(ctx, base, 4\);',
                       r'\1ssx_upload_words(ctx);', text)
-        if 'ssx_direct<' in text or 'ssx_submit_indices(' in text or 'ssx_upload_words(' in text:
+        if any(name in text for name in ('ssx_direct<', 'ssx_submit_indices(', 'ssx_upload_words(',
+                                         'ssx_stream_attributes(')):
             text = '#include "leaf.h"\n' + text
         # Specialize simple stack-relative word transfers. Match only
         # register operands so no side effects can move across the access.

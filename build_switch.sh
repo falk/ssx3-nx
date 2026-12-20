@@ -102,7 +102,8 @@ if [ -n "$(ls src/recomp/gen/*.c 2>/dev/null)" ]; then
             XBE="${XBE:-}" PY="$PY" TK="$TK" bash scripts/regen.sh
         fi
     fi
-    if ! grep -q 'ssx3_TerrainAttributes' src/recomp/gen/recomp_[0-9]*.c; then
+    if ! grep -q 'ssx3_TerrainAttributes' src/recomp/gen/recomp_[0-9]*.c ||
+       ! grep -q 'ssx3_StreamAttributes' src/recomp/gen/recomp_[0-9]*.c; then
         "$PY" tools/gen_guards.py src/recomp/gen/*.c
     fi
     # Checkouts translated before the deko3d backend lack the shader inputs.

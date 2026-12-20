@@ -93,6 +93,13 @@ GUARDS = [
      "    { extern int ssx3_TerrainAttributes(uint32_t *frame);"
      " if (ssx3_TerrainAttributes(&ebp)) goto loc_001F992C; }\n"
      "#endif\n"),
+    # Vertex declaration packets. Stay on the translated path for a yield,
+    # unusual mappings or a short ring. Keep both original PUT epilogues.
+    ("loc_0023822F: ;",
+     "#if defined(__SWITCH__) && defined(__aarch64__) /* gen_guards: stream attributes */\n"
+     "    { extern int ssx3_StreamAttributes(uint32_t order);"
+     " if (ssx3_StreamAttributes(ebp)) { if (edi) goto loc_00238341; goto loc_002382C8; } }\n"
+     "#endif\n"),
     ("loc_002059D4: ;", _ESP_SAVE + _LIST_GUARD % (0x48, 0x002059D4)),
     ("loc_002059E7: ;", _ESP_FIX + _LIST_GUARD % (0x4C, 0x002059E7)),
     # (0x203B0A and 0x80982 had guards too: they only ever fired on the garbage
