@@ -51,7 +51,7 @@ SSX3NX_PS2_CONTROLS=1
 RECOMP_WIDESCREEN_MENUS=1
 
 # In Options or Pause, press Minus for Graphics. New installs use native
-# 720p, 4x AF, medium RCAS, low blur, soft particles and 256-pixel rider
+# 720p, 4x AF, medium RCAS, blur off, soft particles and 256-pixel rider
 # shadows. Dynamic resolution, FSR 1, SMAA and SSAO start off.
 # SSX3NX_* graphics overrides are documented in README.md.
 RECOMP_RES=720

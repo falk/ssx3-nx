@@ -50,7 +50,7 @@ With only FSR enabled, the input stays at 540p. With both on, FSR runs only on r
 Dynamic res alone uses bilinear upscaling. RCAS strength is independent. The HUD is drawn at 720p after the
 scene pass. Filtering and shadows also work in split screen. The other enhancements target single-player runs.
 
-**Native 720p is the default**, with 4× AF, medium RCAS, low motion blur, soft particles and
+**Native 720p is the default**, with 4× AF, medium RCAS, motion blur off, soft particles and
 256-pixel shadows. Dynamic resolution, FSR 1, SMAA and SSAO start off. Saved settings take priority.
 Older four-setting files keep their choices and get the defaults for the five new rows.
 The deko3d graphics menu supersedes the old `RECOMP_ANISO` and `RECOMP_SHADOW_RES=1` template values.

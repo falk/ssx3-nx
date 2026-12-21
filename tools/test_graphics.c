@@ -57,7 +57,7 @@ static void check_defaults(void)
     graphics_init();
     check(3, 0, 0, 2);
     Graphics g = graphics_current();
-    assert(!g.dynamic && !g.fsr && g.blur == 1 && g.soft && g.shadows == 1);
+    assert(!g.dynamic && !g.fsr && !g.blur && g.soft && g.shadows == 1);
 }
 
 int main(void)
@@ -144,7 +144,7 @@ int main(void)
     graphics_init();
     check(3, 1, 0, 2);
     Graphics legacy = graphics_current();
-    assert(!legacy.dynamic && !legacy.fsr && legacy.blur == 1 && legacy.soft && legacy.shadows == 1);
+    assert(!legacy.dynamic && !legacy.fsr && !legacy.blur && legacy.soft && legacy.shadows == 1);
     assert(!remove("graphics.cfg"));
     Resolution r = {0};
     for (unsigned level = 0; level < SCALE_COUNT; level++) {
