@@ -5,9 +5,10 @@ layout(binding=2) uniform sampler2D lookupTex;
 layout(std140,binding=1) uniform Scene {
     mat4 inverseCamera;
     vec4 frame; // guest width, height, depth range, RCAS strength
-    mat4 previousCamera;
+    vec4 reproject[3]; // scene pixel and depth to last frame's u*w, v*w, w
+    vec4 reserved;
     vec4 motion; // blur strength, scene width, scene height, unused
-    vec4 riders[4];
+    vec4 riders[4]; // UV offsets, already scaled by the strength
 };
 layout(location=0) out vec4 result;
 #define sizePx vec2(textureSize(src,0))
@@ -29,9 +30,10 @@ vec4 FsrEasuBF(vec2 uv) { return textureGather(src,uv,2); }
 // Point samples of the same R8 image can be compared without decoding
 // the rider index at every tap. Keep bilinear filtering on color only.
 float rider(vec2 uv) { return textureLod(lookupTex,uv,0).r; }
-vec4 blurTap(vec2 q, float tag, float z, float invRange) {
-    float other=textureLod(aux,q,0).r;
-    float weight=float(rider(q)==tag)*(1.0-smoothstep(0.08,0.3,abs(other-z)*invRange));
+vec4 blurTap(vec2 q, float tag, float z, float scale) {
+    // 1 - smoothstep(0.08, 0.3, relative depth), with the range folded in.
+    float t=clamp(abs(textureLod(aux,q,0).r-z)*scale-0.08/0.22,0.0,1.0);
+    float weight=rider(q)==tag ? 1.0-t*t*(3.0-2.0*t) : 0.0;
     return vec4(textureLod(src,q,0).rgb,1.0)*weight;
 }
 vec4 motionBlur(vec2 uv) {
@@ -43,31 +45,33 @@ vec4 motionBlur(vec2 uv) {
     if (tag>0.0) {
         int index=int(tag*255.0+0.5);
         vec4 v=riders[index>>1];
-        delta=((index&1)==0?v.xy:v.zw)/frame.xy;
+        delta=(index&1)==0?v.xy:v.zw;
     } else {
-        vec4 world=inverseCamera*vec4(uv*frame.xy,(z-1.0)*frame.z,1.0);
-        vec4 old=previousCamera*world;
-        if (old.w<=1e-6) return base;
-        delta=uv-old.xy/old.w/frame.xy;
+        vec4 p=vec4(gl_FragCoord.xy,z-1.0,1.0);
+        float w=dot(reproject[2],p);
+        if (w<=1e-6) return base;
+        delta=(uv-vec2(dot(reproject[0],p),dot(reproject[1],p))/w)*motion.x;
     }
-    delta*=motion.x;
     vec2 pixels=delta*motion.yz;
     float length2=dot(pixels,pixels);
     if(length2<0.7*0.7) return base;
     if(length2>14.0*14.0) delta*=14.0*inversesqrt(length2);
     // UAM keeps a variable-trip loop, including its divisions, per pixel.
-    // Both qualities share the first three taps and their depth scale.
-    float invRange=1.0/max(1.0-z,1e-5);
-    bool low=motion.x<0.25;
-    float stepSize=low ? 1.0/3.0 : 1.0/5.0;
+    // Build one shader per quality, sharing the first three taps.
+    float scale=(1.0/0.22)/max(1.0-z,1e-5);
+#ifdef LOW
+    delta*=1.0/3.0;
+#else
+    delta*=1.0/5.0;
+#endif
     vec4 sum=vec4(base.rgb,1.0);
-    sum+=blurTap(uv-delta*stepSize,tag,z,invRange);
-    sum+=blurTap(uv-delta*(2.0*stepSize),tag,z,invRange);
-    sum+=blurTap(uv-delta*(3.0*stepSize),tag,z,invRange);
-    if(!low) {
-        sum+=blurTap(uv-delta*(4.0*stepSize),tag,z,invRange);
-        sum+=blurTap(uv-delta*(5.0*stepSize),tag,z,invRange);
-    }
+    sum+=blurTap(uv-delta,tag,z,scale);
+    sum+=blurTap(uv-delta*2.0,tag,z,scale);
+    sum+=blurTap(uv-delta*3.0,tag,z,scale);
+#ifndef LOW
+    sum+=blurTap(uv-delta*4.0,tag,z,scale);
+    sum+=blurTap(uv-delta*5.0,tag,z,scale);
+#endif
     return vec4(sum.rgb/sum.a,base.a);
 }
 #endif

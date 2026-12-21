@@ -25,7 +25,7 @@ VARIANTS = {
     "crt.frag": [()],
     "present.frag": [(), ("GRAPHICS_MENU",)],
     "post.frag": [("OCCLUSION",), ("COMPOSITE",), ("SMAA", "EDGES"),
-                  ("SMAA", "WEIGHTS"), ("SMAA", "BLEND"), ("SHARPEN",), ("MOTION",),
+                  ("SMAA", "WEIGHTS"), ("SMAA", "BLEND"), ("SHARPEN",), ("MOTION",), ("MOTION", "LOW"),
                   ("UPSCALE",), ("EASU",)],
     "scene.frag": [(), ("MS_DEPTH",)],
     "speedlines.frag": [()],

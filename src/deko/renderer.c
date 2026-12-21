@@ -24,6 +24,7 @@ typedef struct {
 #include "graphics.h"
 #include "resolution.h"
 #include "pacing.h"
+#include "motion.h"
 extern int64_t nx_present_clock_ns(void);
 extern int ssx3_InGame(void);
 extern int ssx3_InGameMenuUp(void);
@@ -126,7 +127,7 @@ struct VkrContext {
     DkShader occlusion, composite, edges, weights, blend, sharpen, menu_present;
     VkrTex temp, ao, edge_map, weight_map, area, search, menu;
     Graphics graphics;
-    DkShader motion, easu, upscale;
+    DkShader motion, motion_low, easu, upscale;
     SceneImages reduced[SCALE_COUNT - 1];
     VkrTex riders, opaque;
     Resolution resolution;
@@ -485,6 +486,7 @@ VkrContext *vkr_create(void)
     LOAD(present, present_frag);
     LOAD(menu_present, present_graphics_menu_frag);
     LOAD(motion, post_motion_frag);
+    LOAD(motion_low, post_motion_low_frag);
     LOAD(easu, post_easu_frag);
     LOAD(upscale, post_upscale_frag);
     LOAD(occlusion, post_occlusion_frag);
@@ -1701,9 +1703,10 @@ static void post_pass(VkrContext *c, DkShader *fs, VkrTex *dst, unsigned src, un
     dkCmdBufSetViewports(cmd, 0, &vp, 1);
     dkCmdBufSetScissors(cmd, 0, &sc, 1);
     shaders(c, &c->screen, fs);
+    bool motion = fs == &c->motion || fs == &c->motion_low;
     DkResHandle images[] = {dkMakeTextureHandle(src, fs == &c->occlusion ? 10 : 26),
-                            dkMakeTextureHandle(aux, fs == &c->motion ? 10 : 26),
-                            dkMakeTextureHandle(lut, fs == &c->motion ? 10 : 26)};
+                            dkMakeTextureHandle(aux, motion ? 10 : 26),
+                            dkMakeTextureHandle(lut, motion ? 10 : 26)};
     dkCmdBufBindTextures(cmd, DkStage_Fragment, 0, images, 3);
     if (fs == &c->edges) {
         const float black[4] = {0};
@@ -1745,21 +1748,26 @@ void vkr_scene_run(VkrContext *c)
     DkScissor scissor = c->guest_scissor;
     float p[56] = {0};
     memcpy(p, c->scene.inv_m, sizeof c->scene.inv_m);
-    memcpy(p + 20, c->scene.prev_m, sizeof c->scene.prev_m);
     p[36] = g.blur * 0.18f;
     p[37] = c->main.color.w;
     p[38] = c->main.color.h;
-    memcpy(p + 40, c->scene.rider_v, sizeof c->scene.rider_v);
     p[16] = c->main.w;
     p[17] = c->main.h;
     p[18] = c->main.z;
+    if (c->camera && c->tags) {
+        motion_reproject(p + 20, c->scene.inv_m, c->scene.prev_m, p + 16, p[37], p[38]);
+        for (unsigned i = 0; i < 8; i++) {
+            p[40 + 2 * i] = c->scene.rider_v[i][0] * p[36] / p[16];
+            p[41 + 2 * i] = c->scene.rider_v[i][1] * p[36] / p[17];
+        }
+    }
     p[19] = g.rcas * 0.25f;
     stream_upload(c->cpu + off, p, sizeof p);
     dkCmdBufBindUniformBuffer(c->cmd, DkStage_Fragment, 1, c->gpu + off, 256);
     VkrDrawState state = {.write_mask = 15};
     pipeline(c, &state, false);
     if (c->camera && c->tags && !c->scene.off)
-        post_pass(c, &c->motion, &c->temp, c->main.color.id, c->main.depth.id, c->riders.id);
+        post_pass(c, g.blur == 1 ? &c->motion_low : &c->motion, &c->temp, c->main.color.id, c->main.depth.id, c->riders.id);
     c->tags = false;
     if (g.ssao && c->camera) {
         post_pass(c, &c->occlusion, &c->ao, c->main.depth.id, 1, 1);
