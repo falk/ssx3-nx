@@ -158,7 +158,8 @@ def profiles(path):
             # The translucent variant also uses early, read-only depth.
             if not depth:
                 variants.extend(((6, ("NO_CLIP2D",)), (8, ("NO_CLIP2D", "RIDER_MASK")),
-                                 (10, ("NO_CLIP2D", "TRANSLUCENT"))))
+                                 (10, ("NO_CLIP2D", "TRANSLUCENT")),
+                                 (12, ("NO_CLIP2D", "SOFT_SPRITE", "READONLY_DEPTH"))))
             for offset, extra in variants:
                 defines = (("W_DEPTH",) if depth else ()) + extra
                 # Opaque, unclipped presets can write depth early. A draw

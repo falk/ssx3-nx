@@ -1,8 +1,8 @@
 #version 450
 
-#if defined(EARLY_DEPTH) || defined(TRANSLUCENT)
-// EARLY_DEPTH cannot discard. TRANSLUCENT can, but only runs with
-// read-only depth and no stencil. Both can reject before sampling.
+#if defined(EARLY_DEPTH) || defined(TRANSLUCENT) || defined(READONLY_DEPTH)
+// EARLY_DEPTH cannot discard. TRANSLUCENT and READONLY_DEPTH can, but only
+// run with read-only depth and no stencil. All can reject before sampling.
 layout(early_fragment_tests) in;
 #endif
 

@@ -20,7 +20,7 @@ class ConstantLayoutTest(unittest.TestCase):
             trace = Path(tmp) / "shaders.txt"
             trace.write_text(record("FS", 0) + record("FS", 0x204) + record("FW", 0))
             entries = list(profiles(trace))
-        self.assertEqual([e[0] for e in entries], [1, 3, 5, 7, 9, 11] * 2 + [2, 4, 6])
+        self.assertEqual([e[0] for e in entries], [1, 3, 5, 7, 9, 11, 13] * 2 + [2, 4, 6])
         for kind, _, words, source, _ in entries:
             early = kind in (7, 9) and words[38] == 0
             self.assertEqual("#define EARLY_DEPTH 1" in source, early)
@@ -62,11 +62,12 @@ class FragmentPresetTest(unittest.TestCase):
     def test_z_depth_variants(self):
         for alpha in (0, 0x204):
             shaders = self.variants("FS", alpha)
-            self.assertEqual(set(shaders), {1, 3, 5, 7, 9, 11})
+            self.assertEqual(set(shaders), {1, 3, 5, 7, 9, 11, 13})
             for kind, source in shaders.items():
-                self.assertEqual("#define NO_CLIP2D 1" in source, kind in (7, 9, 11))
+                self.assertEqual("#define NO_CLIP2D 1" in source, kind in (7, 9, 11, 13))
                 self.assertEqual("#define RIDER_MASK 1" in source, kind in (3, 5, 9))
-                self.assertEqual("#define SOFT_SPRITE 1" in source, kind == 5)
+                self.assertEqual("#define SOFT_SPRITE 1" in source, kind in (5, 13))
+                self.assertEqual("#define READONLY_DEPTH 1" in source, kind == 13)
                 self.assertEqual("#define TRANSLUCENT 1" in source, kind == 11)
 
     def test_w_depth_keeps_standard_variants(self):

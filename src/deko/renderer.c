@@ -131,7 +131,8 @@ struct VkrContext {
     VkrTex riders, opaque;
     Resolution resolution;
     unsigned level, shadow_base, soft_draws, tagged, player_tags;
-    bool world, tags, has_rider, depth_ready, measured;
+    bool world, tags, has_rider, depth_ready, depth_dirty, measured;
+    unsigned soft_depth; /* image bound for soft particles, 0 = none */
     VkrScene scene;
     unsigned menu_serial, post_frames;
 
@@ -249,14 +250,14 @@ static bool image(VkrContext *c, VkrTex *t, unsigned w, unsigned h, DkImageForma
     return image_levels(c, t, w, h, fmt, flags, id, cache, 1);
 }
 
-// Only the scene color pair is rendered, sampled and exchanged every
-// frame. Keep the display, depth snapshots and recycled shadow heap separate.
-#define SCENE_COLOR_FLAGS (DkImageFlags_UsageRender | DkImageFlags_HwCompression)
+// Compress the scene color pair and scene depth, which every world draw
+// tests. Keep the display, depth snapshots and recycled shadow heap separate.
+#define SCENE_FLAGS (DkImageFlags_UsageRender | DkImageFlags_HwCompression)
 
 static bool target(VkrContext *c, Target *t, unsigned w, unsigned h, unsigned id)
 {
-    unsigned flags = DkImageFlags_UsageRender;
-    return image(c, &t->color, w, h, DkImageFormat_RGBA8_Unorm, id ? flags : SCENE_COLOR_FLAGS, id, false) &&
+    unsigned flags = id ? DkImageFlags_UsageRender : SCENE_FLAGS;
+    return image(c, &t->color, w, h, DkImageFormat_RGBA8_Unorm, flags, id, false) &&
            image(c, &t->depth, w, h, DkImageFormat_Z24S8, flags, id == 0 ? DEPTH : NIMAGE, false);
 }
 
@@ -353,6 +354,8 @@ static void begin(VkrContext *c)
     c->tags = c->world && c->graphics.blur;
     c->has_rider = false;
     c->depth_ready = false;
+    c->depth_dirty = true;
+    c->soft_depth = 0;
     if (c->level)
         swap_resolution(c, c->level);
     c->rc_off = UINT32_MAX;
@@ -370,8 +373,6 @@ static void begin(VkrContext *c)
     rs.cullMode = DkFace_None;
     dkCmdBufBindRasterizerState(c->cmd, &rs);
     bind_target(c, &c->main);
-    DkResHandle opaque = dkMakeTextureHandle(c->opaque.id, 10);
-    dkCmdBufBindTextures(c->cmd, DkStage_Fragment, 4, &opaque, 1);
     if (c->tags) {
         DkScissor full = {0, 0, c->riders.w, c->riders.h};
         dkCmdBufSetScissors(c->cmd, 0, &full, 1);
@@ -529,7 +530,7 @@ VkrContext *vkr_create(void)
     c->batching = !batch || atoi(batch);
     c->batch_raw = !batch || atoi(batch) != 2;
     unsigned render = DkImageFlags_UsageRender;
-    if (!image(c, &c->temp, W, H, DkImageFormat_RGBA8_Unorm, SCENE_COLOR_FLAGS, TEMP, false) ||
+    if (!image(c, &c->temp, W, H, DkImageFormat_RGBA8_Unorm, SCENE_FLAGS, TEMP, false) ||
         !image(c, &c->ao, W / 2, H / 2, DkImageFormat_R8_Unorm, render, AO, false) ||
         !image(c, &c->edge_map, W, H, DkImageFormat_RG8_Unorm, render, EDGES, false) ||
         !image(c, &c->weight_map, W, H, DkImageFormat_RGBA8_Unorm, render, WEIGHTS, false) ||
@@ -543,9 +544,9 @@ VkrContext *vkr_create(void)
     for (unsigned i = 1; i < SCALE_COUNT; i++) {
         unsigned h = scene_height[i], w = h * 16 / 9, id = REDUCED + 8 * (i - 1);
         SceneImages *r = &c->reduced[i - 1];
-        if (!image(c, &r->color, w, h, DkImageFormat_RGBA8_Unorm, SCENE_COLOR_FLAGS, id, false) ||
-            !image(c, &r->depth, w, h, DkImageFormat_Z24S8, render, id + 1, false) ||
-            !image(c, &r->temp, w, h, DkImageFormat_RGBA8_Unorm, SCENE_COLOR_FLAGS, id + 2, false) ||
+        if (!image(c, &r->color, w, h, DkImageFormat_RGBA8_Unorm, SCENE_FLAGS, id, false) ||
+            !image(c, &r->depth, w, h, DkImageFormat_Z24S8, SCENE_FLAGS, id + 1, false) ||
+            !image(c, &r->temp, w, h, DkImageFormat_RGBA8_Unorm, SCENE_FLAGS, id + 2, false) ||
             !image(c, &r->ao, w / 2, h / 2, DkImageFormat_R8_Unorm, render, id + 3, false) ||
             !image(c, &r->edges, w, h, DkImageFormat_RG8_Unorm, render, id + 4, false) ||
             !image(c, &r->weights, w, h, DkImageFormat_RGBA8_Unorm, render, id + 5, false) ||
@@ -668,6 +669,7 @@ void vkr_clear_ds(VkrContext *c, int z, float value, int stencil, uint32_t ref)
         begin(c);
         flush_batch(c);
         dkCmdBufClearDepthStencil(c->cmd, z, value, stencil ? 255 : 0, ref);
+        c->depth_dirty |= c->rt == &c->main;
     }
 }
 
@@ -1108,9 +1110,15 @@ static int draw(VkrContext *c, const void *vertices, unsigned bytes, unsigned st
     bool soft = main && c->world && c->graphics.soft && s->topology == VKR_TOPO_POINTS && s->point_sprite &&
                 s->blend_enable && s->depth_test;
     if (soft) {
-        // Snapshot the opaque depth once, avoiding a texture feedback loop
-        // while the particle draws continue to use normal depth testing.
-        if (!c->depth_ready) {
+        // Read-only depth can be tested and sampled at once. Order earlier
+        // depth writes before the lookup. A particle that writes depth would
+        // fade against itself, so give those a snapshot of the scene.
+        if (!s->depth_write) {
+            if (c->depth_dirty) {
+                dkCmdBufBarrier(c->cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+                c->depth_dirty = false;
+            }
+        } else if (!c->depth_ready) {
             DkImageView src, dst;
             dkImageViewDefaults(&src, &t->depth.image);
             dkImageViewDefaults(&dst, &c->opaque.image);
@@ -1119,6 +1127,12 @@ static int draw(VkrContext *c, const void *vertices, unsigned bytes, unsigned st
             dkCmdBufCopyImage(c->cmd, &src, &rect, &dst, &rect, 0);
             c->dirty = true;
             c->depth_ready = true;
+        }
+        unsigned id = s->depth_write ? c->opaque.id : t->depth.id;
+        if (c->soft_depth != id) {
+            DkResHandle depth = dkMakeTextureHandle(id, 10);
+            dkCmdBufBindTextures(c->cmd, DkStage_Fragment, 4, &depth, 1);
+            c->soft_depth = id;
         }
         c->soft_draws++;
     }
@@ -1184,6 +1198,10 @@ static int draw(VkrContext *c, const void *vertices, unsigned bytes, unsigned st
                            s->blend_eq == 0x8006 && s->blend_src == 0x302 && s->blend_dst == 0x303;
         variant = translucent ? 10 : variant + 6;
     }
+    // Without depth or stencil writes, even alpha-tested particles can
+    // reject hidden pixels before sampling the texture and scene depth.
+    if (soft && !s->clip2d && !s->w_buffer && !s->depth_write && !s->stencil_test)
+        variant = 12;
     if (new_rc || c->last_alpha != s->alpha_func || c->last_w != s->w_buffer || variant != c->last_variant) {
         fs = fragment(c, s, variant);
         c->last_variant = variant;
@@ -1224,6 +1242,7 @@ static int draw(VkrContext *c, const void *vertices, unsigned bytes, unsigned st
     static const DkPrimitive prim[] = {DkPrimitive_Triangles, DkPrimitive_Lines, DkPrimitive_Points,
                                        DkPrimitive_TriangleStrip};
     dkCmdBufDrawIndexed(cmd, prim[s->topology], n, 1, s->indices16 ? ib / 2 : ib / 4, 0, 0);
+    c->depth_dirty |= main && s->depth_test && s->depth_write;
     if (++c->draws == c->next_kick) {
         kick(c);
         c->next_kick += c->kick_draws;
@@ -1764,6 +1783,7 @@ void vkr_scene_run(VkrContext *c)
     bind_target(c, &c->main);
     if (scaled)
         dkCmdBufClearDepthStencil(c->cmd, true, 1, 255, 0);
+    c->depth_dirty = true;
     if (restore_scissor)
         vkr_set_scissor(c, scissor.x, scissor.y, scissor.width, scissor.height);
     c->rc_off = UINT32_MAX;
