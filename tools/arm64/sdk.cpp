@@ -158,6 +158,19 @@ extern "C" int sdk_scalars() {
     X86_PUSH32(c.esp);
     bool mapped = c.esp == 0x80004000 && ssx_stack_load(base, c.esp) == 0x80004004 &&
                   uint32_t(X86_MEM32(0x4000)) == 0x80004004;
+    // Post-codegen RAM operands still use packed loads, the high map and
+    // both MMIO halves. Test proxy assignment as well as scalar access.
+    SsxRam<uint32_t>{base, 0x4801} = 0x1234abcd;
+    SsxRam<uint32_t>{base, 0x80004809} = SsxRam<uint32_t>{base, 0x4801};
+    if (uint32_t(X86_MEM32(0x4809)) != 0x1234abcd ||
+        uint32_t(SsxRam<uint32_t>{base, 0x80004801}) != 0x1234abcd)
+        return 21;
+    SsxRam<float>{base, 0x4805} = -1.25f;
+    if (float(X86_MEMF32(0x4805)) != -1.25f)
+        return 22;
+    if (uint64_t(SsxRam<uint64_t>{base, 0xfe800050}) != 0xfe800054fe800050ULL)
+        return 23;
+    SsxRam<uint64_t>{base, 0xfe800050} = 123;
     // Mapped, unaligned arguments. A device operand must defer without
     // touching the local registers, stack or destination.
     uint32_t dst = 0x80004800, lhs = 0x80004600, rhs = 0x80004700;

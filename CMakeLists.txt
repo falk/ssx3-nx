@@ -200,6 +200,16 @@ endif()
 
 if(SSX3NX_XBE)
     target_compile_definitions(xbox_kernel PRIVATE SSX3_TERRAIN=1)
+    # Let GCC optimize the pushbuffer walker, method dispatcher and vertex
+    # interpreter together. Leave Clang's translated objects out of GCC LTO.
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        set_property(SOURCE
+            "${XBOXRECOMP_DIR}/src/kernel/nv2a_pb_scan.c"
+            "${XBOXRECOMP_DIR}/src/kernel/nv2a_pb_exec.c"
+            "${XBOXRECOMP_DIR}/src/kernel/nv2a_vsh_interp.c"
+            TARGET_DIRECTORY xbox_kernel APPEND PROPERTY COMPILE_OPTIONS
+            "$<$<CONFIG:Release>:-O3;-flto>")
+    endif()
     target_compile_definitions(${PROJECT_NAME} PRIVATE SSX3_TERRAIN=1)
     target_include_directories(xbox_kernel PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/switch")
     target_include_directories(${PROJECT_NAME} PRIVATE src/switch)

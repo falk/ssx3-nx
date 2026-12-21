@@ -60,6 +60,26 @@ template<class T> struct SsxMemory {
     void operator=(const SsxMemory& rhs) const { *this = T(rhs); }
 };
 
+// guest_wasm verifies that the first 64 MiB are linear at startup. Keep
+// each volatile access, even in polling loops. Mapped and device addresses
+// still use SsxMemory, including its barriers and MMIO side effects.
+template<class T> struct SsxRam {
+    uint8_t* ram;
+    uint32_t a;
+    operator T() const {
+        if (__builtin_expect(a <= 0x04000000u - sizeof(T), 1))
+            return reinterpret_cast<volatile SsxWord<T>*>(ram + a)->value;
+        return SsxMemory<T>{a};
+    }
+    void operator=(T v) const {
+        if (__builtin_expect(a <= 0x04000000u - sizeof(T), 1))
+            reinterpret_cast<volatile SsxWord<T>*>(ram + a)->value = v;
+        else
+            SsxMemory<T>{a} = v;
+    }
+    void operator=(const SsxRam& rhs) const { *this = T(rhs); }
+};
+
 #undef X86_MEM8
 #undef X86_MEM16
 #undef X86_MEM32

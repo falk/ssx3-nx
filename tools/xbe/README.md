@@ -28,6 +28,19 @@ by default. The native SDK build uses separate `build/migrate` and
 `build/sdk-switch` directories. Delete the generated `build/migrate/key`
 to force guest regeneration.
 
+## Post-generation memory access
+
+After the existing SDK fixups, `prepare.py` runs `post_codegen.py` on
+the generated guest partitions. It recognizes absolute low RAM operands
+and simple stack offsets. The compiler can fold bounds checks on fixed
+addresses. Stack switches and operands crossing the 64 MiB boundary
+still use the page map and device handlers. Dynamic pointers keep the
+original translation. Both paths preserve volatile accesses and loop yields.
+
+The build key includes the pass and the memory helpers. To check changes,
+run `python3 -m unittest test_xbe_post_codegen` from the tools directory
+and `python3 tools/arm64/check.py` from the repository root.
+
 ## ThinLTO and sample PGO
 
 These options apply to the Clang-generated guest on native Linux Switch

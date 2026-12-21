@@ -860,7 +860,7 @@ void _start(void)
     check(sdk_material(), 12);
 #endif
     check(sdk_scalars(), 8);
-    check(r != 3 || w != 3, 9);
+    check(r != 5 || w != 5, 9);
 #endif
     __asm__ volatile("mov w0, #0; mov x8, #93; svc #0" ::: "x0", "x8", "memory");
 }

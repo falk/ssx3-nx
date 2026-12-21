@@ -4,6 +4,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from post_codegen import specialize
+
 root = Path(__file__).resolve().parents[2]
 legacy = root / 'src/recomp/gen'
 out = Path(sys.argv[1]).resolve()
@@ -72,14 +74,7 @@ for f in [gen/'x86_recomp_shared.h', *gen.glob('*.cpp')]:
         if any(name in text for name in ('ssx_direct<', 'ssx_submit_indices(', 'ssx_upload_words(',
                                          'ssx_stream_attributes(')):
             text = '#include "leaf.h"\n' + text
-        # Specialize simple stack-relative word transfers. Match only
-        # register operands so no side effects can move across the access.
-        stack = r'(\{ uint32_t ea = \(uint32_t\)\(x86_esp \+ 0x[0-9A-Fa-f]+u\); )'
-        reg = r'(x86_e(?:ax|bx|cx|dx|si|di|bp|sp))'
-        text = re.sub(stack + reg + r' = \(uint32_t\)\(X86_MEM32\(ea\)\);',
-                      r'\1\2 = ssx_stack_load(base, ea);', text)
-        text = re.sub(stack + r'X86_MEM32\(ea\) = \(uint32_t\)\(' + reg + r'\);',
-                      r'\1ssx_stack_store(base, ea, \2);', text)
+        # Specialize stack pops; post_codegen.py handles x86_esp [+-] imm slots.
         for sp in ("x86_esp", "ctx.esp"):
             text = text.replace(f"= X86_MEM32({sp}); {sp} += 4;",
                                 f"= ssx_stack_load(base, {sp}); {sp} += 4;")
@@ -117,4 +112,4 @@ for f in [gen/'x86_recomp_shared.h', *gen.glob('*.cpp')]:
     # Some aligned data/padding entries are marked as functions by the C
     # translator. Keep the SDK trap but drop its branch to a nonexistent label.
     fixed = re.sub(r'\tgoto loc_[0-9A-F]+;\n(?=\tx86_trap\(ctx, 0x[0-9A-F]+, "function was not decoded")', '', text)
-    f.write_text(fixed)
+    f.write_text(specialize(fixed) if f.name.startswith("x86_recomp.") else fixed)

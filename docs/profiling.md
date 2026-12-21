@@ -91,6 +91,39 @@ and 15.35 ms. The two runs averaged 617 and 456 incoming draws per
 frame. Both improved on the previous busy sample, though the routes
 varied and some CPU present intervals still exceeded 16.67 ms.
 
+## Metro-City CPU headroom
+
+The SDK Release build uses GCC link-time optimization across the pushbuffer
+walker, method dispatcher and vertex interpreter. The HUD and rider motion
+tests share the first vertex result within a draw. A Python pass after guest
+generation specializes fixed RAM addresses and simple stack accesses.
+
+For the opening, skip the first partial `[SPLIT]` window after
+`briefing: a:200`, then use the next 12 windows. Multiply each update
+and render average by its count, add both totals and divide by the total
+number of renders. The wait column is the summed `[LOCKWAIT]` time at
+`001F261F` per render, already included in the CPU time. The remaining
+columns cover the full `--race` window at native 720p and handheld clocks.
+
+| Release run | Opening CPU ms | Wait ms | CPU p90 ms | FPS | p99 ms | Worst ms | Over 20 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| cf097eb 1 | 15.08 | 0.835 | 15.0 | 59.979 | 17.334 | 18.961 | 0 |
+| cf097eb 2 | 15.40 | 1.329 | 15.2 | 59.992 | 16.967 | 18.447 | 0 |
+| Optimized 1 | 13.54 | 0.005 | 13.4 | 60.008 | 16.801 | 17.140 | 0 |
+| Optimized 2 | 13.61 | 0.005 | 13.4 | 60.008 | 16.813 | 17.874 | 0 |
+
+The two optimized runs averaged 458 and 455 incoming draws per frame,
+close to the second baseline (456). The first baseline averaged 617.
+Both optimized runs had 4,140 CPU present intervals. GPU scene peaks
+were 15.67 and 15.60 ms. The opening CPU margin grew to about 3.1 ms,
+but GPU time can still approach the 16.67 ms budget.
+
+An earlier experiment also specialized dynamic pointers. One route
+averaged 771 draws and reached 23.081 ms. That build lacked kernel
+link-time optimization. Neither final run repeated that workload.
+These runs measure the combined changes and cannot isolate a single
+optimization or guarantee scanout timing on every route.
+
 ## Reading the results
 
 - `[PACE]` measures intervals between CPU presents. The analysis starts after

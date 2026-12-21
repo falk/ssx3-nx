@@ -1502,23 +1502,18 @@ static float hud_shift(const Nv2aVshOutput *v, uint32_t n)
     return hud_traced(&b, n, hud_place(&b), "new: by its own centre");
 }
 
-/* Vertex 0 of a GPU-path draw through the CPU interpreter (the program and
- * constants are the current ones): 1 if it comes out 2D (w == 1). */
-/* The draw's vertex 0 run on the CPU, once per be_draw_vsh: draw_is_2d and
- * vsh_first_w both want it, and each ran the whole program itself (~5% of
- * the executor thread in SSX3NX races). s_v0_gen is bumped per draw. */
-static uint32_t s_v0_gen, s_v0_have;
-static int s_v0_ok;
-static float s_v0_w, s_v0_z;
+/* Reuse vertex zero within one draw. The HUD test needs W and the scene
+ * boundary needs Z/W. Rider tags use all four components, so request the
+ * full program up front when a rider needs both tests. The sliced result
+ * has no usable X/Y. */
+typedef struct {
+    int ready, ok, full;
+    float pos[4];
+} FirstVertex;
 
-static int vsh_v0(const float *in, const Nv2aVshProgram *p, float *w, float *z)
+static int vsh_v0(const float *in, const Nv2aVshProgram *p, FirstVertex *first)
 {
-    if (s_v0_have != s_v0_gen) {
-        /* Only w and z are wanted: by default just the instructions they
-         * depend on run (nv2a_vsh_run_pos, the same bits -- typically a
-         * quarter of the program or less: the position transform without
-         * the lighting and texture coordinates). RECOMP_VSH_POS_SLICE=0:
-         * the whole program. */
+    if (!first->ready) {
         static int slice = -1;
         float v[NV2A_VSH_INPUTS][4];
         int a;
@@ -1528,26 +1523,21 @@ static int vsh_v0(const float *in, const Nv2aVshProgram *p, float *w, float *z)
             fprintf(stderr, "[VSH] vertex 0 of GPU-program draws: %s (RECOMP_VSH_POS_SLICE)\n",
                     slice ? "only the instructions oPos.z/w depend on" : "the whole program");
         }
-        s_v0_have = s_v0_gen;
+        first->ready = 1;
         memset(v, 0, sizeof v);
         for (a = 0; a < NV2A_VSH_INPUTS; a++)
             if (p->in_slot[a] != 0xFF)
                 memcpy(v[a], in + 4 * p->in_slot[a], 16);
-        if (slice) {
-            float pos[4];
-            s_v0_ok = nv2a_vsh_run_pos((const float (*)[4])v, pos) != 0;
-            s_v0_w = s_v0_ok ? pos[3] : 0.0f;
-            s_v0_z = s_v0_ok ? pos[2] : 0.0f;
+        if (slice && !first->full) {
+            first->ok = nv2a_vsh_run_pos((const float (*)[4])v, first->pos) != 0;
         } else {
             Nv2aVshOutput o;
-            s_v0_ok = nv2a_vsh_run((const float (*)[4])v, &o) != 0;
-            s_v0_w = s_v0_ok ? o.pos[3] : 0.0f;
-            s_v0_z = s_v0_ok ? o.pos[2] : 0.0f;
+            first->ok = nv2a_vsh_run((const float (*)[4])v, &o) != 0;
+            if (first->ok)
+                memcpy(first->pos, o.pos, sizeof first->pos);
         }
     }
-    *w = s_v0_w;
-    *z = s_v0_z;
-    return s_v0_ok;
+    return first->ok;
 }
 
 #ifdef SSX3_DEKO3D
@@ -1591,7 +1581,7 @@ static int projection_inputs(const Nv2aVshProgram *p, unsigned *a, unsigned *b)
 }
 #endif
 
-static int draw_is_2d(const float *in, const Nv2aVshProgram *p)
+static int draw_is_2d(const float *in, const Nv2aVshProgram *p, FirstVertex *first)
 {
 #ifdef SSX3_DEKO3D
     static uint32_t hash, nins;
@@ -1607,8 +1597,7 @@ static int draw_is_2d(const float *in, const Nv2aVshProgram *p)
         return x[0]*y[0] + x[1]*y[1] + x[2]*y[2] + x[3]*y[3] == 1.0f;
     }
 #endif
-    float w, z;
-    return vsh_v0(in, p, &w, &z) && w == 1.0f;
+    return vsh_v0(in, p, first) && first->pos[3] == 1.0f;
 }
 
 /* RECOMP_SPIKE_TRACE=1: logs triangles of GPU-path draws with an edge (in
@@ -1854,28 +1843,24 @@ static void scene_camera(const float *in, const Nv2aVshProgram *p)
 #define MB_RIDERS 8
 extern int ssx3_RiderPos(int i, float out[3]);
 
-static uint32_t rider_tag(const float *in, const Nv2aVshProgram *p)
+static uint32_t rider_tag(const float *in, const Nv2aVshProgram *p, FirstVertex *first)
 {
     static int all = -1;
-    float vin[NV2A_VSH_INPUTS][4], rp[3];
+    float rp[3];
     double v[4], wp[4], best = 300.0 * 300.0;
-    Nv2aVshOutput o;
     uint32_t tag = 0;
-    int a, r, i;
+    int r, i;
     if (all < 0) {
         const char *e = getenv("RECOMP_MBLUR_RIDERS");
         all = e && *e && *e != '0';
     }
     if (all || !s_cam_inv_ok)
         return 255;
-    memset(vin, 0, sizeof vin);
-    for (a = 0; a < NV2A_VSH_INPUTS; a++)
-        if (p->in_slot[a] != 0xFF)
-            memcpy(vin[a], in + p->in_slot[a] * 4, sizeof vin[a]);
-    if (!nv2a_vsh_run((const float (*)[4])vin, &o) || !(o.pos[3] > 0.0f))
+    if (!vsh_v0(in, p, first) || !(first->pos[3] > 0.0f))
         return 255;
-    v[0] = (double)o.pos[0] * o.pos[3]; v[1] = (double)o.pos[1] * o.pos[3];
-    v[2] = (double)o.pos[2] * o.pos[3]; v[3] = o.pos[3];
+    for (r = 0; r < 3; r++)
+        v[r] = (double)first->pos[r] * first->pos[3];
+    v[3] = first->pos[3];
     for (r = 0; r < 4; r++)
         wp[r] = s_cam_inv[r][0] * v[0] + s_cam_inv[r][1] * v[1] + s_cam_inv[r][2] * v[2] + s_cam_inv[r][3] * v[3];
     if (fabs(wp[3]) < 1e-9)
@@ -2175,13 +2160,12 @@ static void scene_before_2d(float w, float z)
 }
 
 /* w (and z) of the program's first vertex, run on the CPU. */
-static float vsh_first_w(const float *in, const Nv2aVshProgram *p, float *z)
+static float vsh_first_w(const float *in, const Nv2aVshProgram *p, FirstVertex *first, float *z)
 {
-    float w, z0;
-    if (!vsh_v0(in, p, &w, &z0))
+    if (!vsh_v0(in, p, first))
         return 0.0f;
-    *z = z0;
-    return w;
+    *z = first->pos[2];
+    return first->pos[3];
 }
 
 /* Live settings (src/live.c, keys F4/F6): HD textures on/off (the cache
@@ -2463,7 +2447,6 @@ static int be_draw_vsh_rows(const Nv2aTarget *t, uint32_t prim, const float *in,
     double td = 0;
     if (s_trace == 2)
         return 0;
-    s_v0_gen++;                         /* vertex 0's CPU run: once for this draw */
     if (s_stats < 0) s_stats = env_on("RECOMP_VKR_STATS");
     if (s_stats) { td = now_ms(); stats_tick(); }
     if (!pick_target(t, &offscreen))
@@ -2474,7 +2457,13 @@ static int be_draw_vsh_rows(const Nv2aTarget *t, uint32_t prim, const float *in,
      * it before -- a text batch that grew past it went back to the middle
      * for a frame: the HUD jumped between the edge and the 4:3 middle.) */
     const int hud_checked = !offscreen && hud_edges_on();
-    if (hud_checked && draw_is_2d(in, p))
+    FirstVertex first = {0};
+#ifdef SSX3_DEKO3D
+    first.full = !offscreen && deko_blur(s_vk) && rider_program(p->hash);
+#else
+    first.full = rider_program(p->hash);
+#endif
+    if (hud_checked && draw_is_2d(in, p, &first))
         return 0;
     spike_init();
     /* The executor already produced dense row indices. Keep them intact
@@ -2555,12 +2544,8 @@ static int be_draw_vsh_rows(const Nv2aTarget *t, uint32_t prim, const float *in,
         if (s_spike && !offscreen && topo == VKR_TOPO_TRIANGLES)
             spike_check(in, n, p, idx, k);
         st.rider = 0;
-#ifdef SSX3_DEKO3D
-        if (!offscreen && deko_blur(s_vk) && rider_program(p->hash)) {
-#else
-        if (rider_program(p->hash)) {
-#endif
-            st.rider = (int)rider_tag(in, p);
+        if (first.full) {
+            st.rider = (int)rider_tag(in, p, &first);
             if (st.rider == 255) s_rider_sharp++; else s_rider_blur++;
         }
         s_draw_no++;
@@ -2568,12 +2553,12 @@ static int be_draw_vsh_rows(const Nv2aTarget *t, uint32_t prim, const float *in,
          * which handles the scene boundary. Don't run the position interpreter
          * again for world geometry that passed the scalar projection test. */
         if (!hud_checked && s_cam.valid && !s_scene_ran && n && !offscreen) {
-            float z0 = 0.0f, w0 = vsh_first_w(in, p, &z0);
+            float z0 = 0.0f, w0 = vsh_first_w(in, p, &first, &z0);
             scene_before_2d(w0, z0);
         }
         if (s_progs != 0 && n) {
             float z0 = 0.0f;
-            progs_note(p->hash, vsh_first_w(in, p, &z0));
+            progs_note(p->hash, vsh_first_w(in, p, &first, &z0));
         }
         t2 = s_stats ? now_ms() : 0;
 #ifdef SSX3_DEKO3D

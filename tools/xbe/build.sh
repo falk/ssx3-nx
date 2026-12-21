@@ -29,7 +29,7 @@ key=$({
         sha256sum "$XBE_SAMPLE_PROFILE"
     fi
     aarch64-none-elf-gcc -dumpversion
-    sha256sum "$out/host/xbe_recomp" tools/xbe/{prepare.py,bindings.py,config.py,clang.sh} \
+    sha256sum "$out/host/xbe_recomp" tools/xbe/{prepare.py,post_codegen.py,bindings.py,config.py,clang.sh} \
         src/xbe/{memory,leaf}.h src/switch/race_math.h src/recomp/gen/recomp_*.c "$sdk"/runtime/cpu/*.h
 } | sha256sum)
 if [[ $(cat "$out/key" 2>/dev/null || true) != "$key" ]] ||
