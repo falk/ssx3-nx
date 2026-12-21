@@ -4,7 +4,7 @@
 // SSX3NX maps low RAM, the contiguous heap and the GPU apertures separately.
 // The Switch cannot reserve a 4 GiB linear window for guest addresses.
 extern "C" {
-extern uintptr_t g_xbox_pagemap[4096];
+extern uintptr_t g_xbox_pagemap[4096] __attribute__((visibility("hidden")));
 uint32_t xbox_mmio_read(uint32_t, int);
 void xbox_mmio_write(uint32_t, uint32_t, int);
 }
@@ -13,8 +13,10 @@ static inline uint8_t* ssx_ptr(uint32_t a) {
     return reinterpret_cast<uint8_t*>(g_xbox_pagemap[a >> 20] + a);
 }
 
-// Polling loops share RAM with the GPU and interrupt threads. Preserve each
-// guest access, including unaligned x86 words.
+// Preserve unaligned x86 accesses and cross-type aliasing. Loop headers emit
+// a compiler memory barrier via ssx_loop() so polling loops still observe
+// updates from the GPU and interrupt threads without blocking register
+// promotion or load/store pairing in straight-line code.
 template<class T> struct __attribute__((packed, may_alias)) SsxWord { T value; };
 
 template<class T> struct SsxMemory {
@@ -22,12 +24,12 @@ template<class T> struct SsxMemory {
     operator T() const {
         if (__builtin_expect(a >= 0xfd000000u && a < 0xff000000u, 0))
             return device_load(a);
-        return reinterpret_cast<volatile SsxWord<T>*>(ssx_ptr(a))->value;
+        return reinterpret_cast<SsxWord<T>*>(ssx_ptr(a))->value;
     }
     void operator=(T v) const {
         if (__builtin_expect(a >= 0xfd000000u && a < 0xff000000u, 0))
             return device_store(a, v);
-        reinterpret_cast<volatile SsxWord<T>*>(ssx_ptr(a))->value = v;
+        reinterpret_cast<SsxWord<T>*>(ssx_ptr(a))->value = v;
     }
     // Keep device ordering and split accesses out of hot translated blocks.
     static __attribute__((cold, noinline)) T device_load(uint32_t a) {
@@ -60,20 +62,20 @@ template<class T> struct SsxMemory {
     void operator=(const SsxMemory& rhs) const { *this = T(rhs); }
 };
 
-// guest_wasm verifies that the first 64 MiB are linear at startup. Keep
-// each volatile access, even in polling loops. Mapped and device addresses
-// still use SsxMemory, including its barriers and MMIO side effects.
+// guest_wasm verifies that the first 64 MiB are linear at startup. Mapped
+// and device addresses still use SsxMemory, including its barriers and MMIO
+// side effects.
 template<class T> struct SsxRam {
     uint8_t* ram;
     uint32_t a;
     operator T() const {
         if (__builtin_expect(a <= 0x04000000u - sizeof(T), 1))
-            return reinterpret_cast<volatile SsxWord<T>*>(ram + a)->value;
+            return reinterpret_cast<SsxWord<T>*>(ram + a)->value;
         return SsxMemory<T>{a};
     }
     void operator=(T v) const {
         if (__builtin_expect(a <= 0x04000000u - sizeof(T), 1))
-            reinterpret_cast<volatile SsxWord<T>*>(ram + a)->value = v;
+            reinterpret_cast<SsxWord<T>*>(ram + a)->value = v;
         else
             SsxMemory<T>{a} = v;
     }
@@ -123,22 +125,18 @@ template<bool copy> inline void ssx_rep(X86Context& c, uint32_t w) {
 // use different TLS access conventions).
 extern "C" void recomp_loop_yield();
 static inline void ssx_loop(X86Context& c) {
+    asm volatile("" ::: "memory");
     if (--*static_cast<int*>(c.host) < 0) recomp_loop_yield();
 }
 
 // The platform allocates guest stacks in the first 64 MiB. Keep the
 // checked mapping for any stack switch, including the last partial word.
 static inline uint32_t ssx_stack_load(uint8_t* ram, uint32_t sp) {
-    if (__builtin_expect(sp <= 0x03fffffc, 1))
-        return reinterpret_cast<volatile SsxWord<uint32_t>*>(ram + sp)->value;
-    return X86_MEM32(sp);
+    return SsxRam<uint32_t>{ram, sp};
 }
 
 static inline void ssx_stack_store(uint8_t* ram, uint32_t sp, uint32_t value) {
-    if (__builtin_expect(sp <= 0x03fffffc, 1))
-        reinterpret_cast<volatile SsxWord<uint32_t>*>(ram + sp)->value = value;
-    else
-        X86_MEM32(sp) = value;
+    SsxRam<uint32_t>{ram, sp} = value;
 }
 
 static inline void ssx_push(uint8_t* ram, uint32_t& sp, uint32_t value) {
@@ -164,7 +162,7 @@ static inline bool ssx_method(X86Context& c, uint8_t* ram, uint32_t& result,
     --*budget;
     result = put + 8;
     ssx_stack_store(ram, 0x24b0e0, result);
-    auto cmd = reinterpret_cast<volatile SsxWord<uint32_t>*>(ssx_ptr(put));
+    auto cmd = reinterpret_cast<SsxWord<uint32_t>*>(ssx_ptr(put));
     cmd[0].value = method;
     cmd[1].value = value;
     sp += 4;

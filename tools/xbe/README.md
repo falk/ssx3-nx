@@ -35,7 +35,9 @@ the generated guest partitions. It recognizes absolute low RAM operands
 and simple stack offsets. The compiler can fold bounds checks on fixed
 addresses. Stack switches and operands crossing the 64 MiB boundary
 still use the page map and device handlers. Dynamic pointers keep the
-original translation. Both paths preserve volatile accesses and loop yields.
+original translation. Loop headers carry a compiler memory barrier in
+`ssx_loop()` so polling loops still observe updates from other threads
+without forcing per-access `volatile` on straight-line code.
 
 The build key includes the pass and the memory helpers. To check changes,
 run `python3 -m unittest test_xbe_post_codegen` from the tools directory
