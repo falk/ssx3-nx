@@ -2,12 +2,7 @@
 # Called by build_switch.sh after the SSX platform bindings have been generated.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-sdk=$(realpath "${SDK:-../Dependencies/XboxXBE-Recomp}")
-rev=$(cat tools/xbe/sdk.rev)
-[[ $(git -C "$sdk" rev-parse HEAD) == "$rev" ]] || {
-    echo "Expected falk/XboxXBERecomp at $rev in $sdk" >&2
-    exit 1
-}
+source tools/xbe/sdk.sh
 echo "dc81b7e2f3ade5f31e534601d48de6fded6645290e60c705551146bbd10d6e3e  $XBE" | sha256sum -c -
 out="$PWD/build/migrate"
 export JOBS="${SWITCH_JOBS:-10}"

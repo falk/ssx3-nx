@@ -20,6 +20,7 @@ extern uint8_t* g_xbox_ram_host;
 Host recomp_lookup_kernel(uint32_t);
 Host recomp_lookup_manual(uint32_t);
 void recomp_icall_fail_log(uint32_t);
+void recomp_debug_service(uint32_t service, uint32_t arg_va);
 #define DECLARE(n)                                                                                           \
     extern __thread X86Xmm g_xmm##n;                                                                         \
     extern __thread uint64_t g_mm##n;
@@ -237,6 +238,11 @@ void x86_trap(X86Context& c, uint32_t pc, const char* why) {
     fprintf(stderr, "[XBE] %08x %s esp=%08x eax=%08x last=%08x\n", pc, why, c.esp, c.eax, c.last_icall);
     fflush(stderr);
     abort();
+}
+// INT 0x2D uses the platform guest mapping and the existing diagnostic stream.
+void x86_debug_service(X86Context& c) {
+    if (c.eax == 1) recomp_debug_service(c.eax, c.ecx);
+    c.eax = 0;
 }
 void x86_priv(X86Context&, uint32_t, const char*) {
 }

@@ -3,10 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 base=$(realpath "${BASE:-../SSX3NX}")
-sdk=$(realpath "${SDK:-../Dependencies/XboxXBE-Recomp}")
+source tools/xbe/sdk.sh
 xbe="${XBE:-$base/build/ssx3-game/default.xbe}"
-rev=$(cat tools/xbe/sdk.rev)
-[[ $(git -C "$sdk" rev-parse HEAD) == "$rev" ]] || { echo "Use SDK $rev" >&2; exit 1; }
 echo "dc81b7e2f3ade5f31e534601d48de6fded6645290e60c705551146bbd10d6e3e  $xbe" | sha256sum -c -
 out=$(realpath -m "${OUT:-build/arm64}")
 mkdir -p "$out"
