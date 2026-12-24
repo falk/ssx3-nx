@@ -2,7 +2,7 @@
 
 Native Linux Switch builds on this branch use [falk/XboxXBERecomp](https://github.com/falk/XboxXBERecomp)
 at the revision in `tools/xbe/sdk.rev`. The build also accepts the local SDK
-revision `9f20c9a`, verified to produce identical guest code and bindings.
+revision `a50f90f`, verified to produce identical guest code and bindings.
 Install devkitPro as described in
 [building.md](../../docs/building.md), Clang, CMake, Ninja and Python 3.
 Run the usual platform setup for the patched xboxrecomp toolkit. Set
