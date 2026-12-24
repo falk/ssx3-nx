@@ -836,9 +836,35 @@ static void check(int result, unsigned group)
     put(result);
     __asm__ volatile("mov w0, %w0; mov x8, #93; svc #0" ::"r"(group) : "x0", "x8", "memory");
 }
+#if SSX_WINDOW
+static long sys(long n, long a, long b, long c, long d, long e, long f)
+{
+    register long x8 __asm__("x8") = n, x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c,
+                  x3 __asm__("x3") = d, x4 __asm__("x4") = e, x5 __asm__("x5") = f;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
+    return x0;
+}
+/* As on the console: guest 0x80000000 sits 2 GB above guest 0. Both views
+ * share pages here, since the fixtures expect the two ranges to alias. */
+static int map_window(void)
+{
+    long fd = sys(279 /* memfd_create */, (long)"ram", 0, 0, 0, 0, 0);
+    if (fd < 0 || sys(46 /* ftruncate */, fd, sizeof ram, 0, 0, 0, 0))
+        return 1;
+    for (int i = 0; i < 2; i++) {
+        long at = (long)ram + i * 0x80000000l;
+        if (sys(222 /* mmap */, at, sizeof ram, 3, 0x11 /* shared, fixed */, fd, 0) != at)
+            return 1;
+    }
+    return 0;
+}
+#endif
 void _start(void)
 {
     g_guest_tsr = &ctx;
+#if SSX_WINDOW
+    check(map_window(), 14);
+#endif
     for (unsigned i = 0; i < 4096; i++)
         g_xbox_pagemap[i] = (uintptr_t)ram;
     check(test_list_limits(), 13);

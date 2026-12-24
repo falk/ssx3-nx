@@ -1,6 +1,6 @@
 import unittest
 
-from xbe.post_codegen import specialize
+from xbe.post_codegen import specialize, window
 
 
 class PostCodegenTests(unittest.TestCase):
@@ -25,3 +25,11 @@ class PostCodegenTests(unittest.TestCase):
                 '    { uint32_t ea = (uint32_t)(x86_esp); X86_MEM32(ea++) = 1; }\n'
                 '    ssx_stack_store(base, ea, 1);\n')
         self.assertEqual(specialize(code), code)
+
+    def test_window_header_follows_every_include(self):
+        code = ('#include "leaf.h"\n#include "memory.h"\n#include "x86_recomp_shared.h"\n\n'
+                'X86_FUNC(f) { X86_MEM32(x86_esi) = 1; }\n')
+        out = window(code)
+        self.assertEqual(out.replace('#include "window.h"\n', ''), code)
+        self.assertLess(out.index('x86_recomp_shared.h'), out.index('window.h'))
+        self.assertLess(out.index('window.h'), out.index('X86_FUNC'))

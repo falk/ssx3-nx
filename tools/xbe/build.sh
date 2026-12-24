@@ -19,12 +19,17 @@ case ${XBE_THINLTO:-0} in
     1) objects=1 ;;
     *) echo "XBE_THINLTO must be 0 or 1" >&2; exit 1 ;;
 esac
+case ${XBE_WINDOW:-0} in
+    0|1) export XBE_WINDOW="${XBE_WINDOW:-0}" ;;
+    *) echo "XBE_WINDOW must be 0 or 1" >&2; exit 1 ;;
+esac
 # Include the actual generator and platform inputs, including local patches.
 key=$({
     echo "$rev"
     clang++ --version
     echo "${XBE_THINLTO:-0} ${XBE_SAMPLE_PROFILE:-}"
     if [[ ${XBE_THINLTO:-0} == 1 ]]; then ld.lld --version; fi
+    if [[ $XBE_WINDOW == 1 ]]; then sha256sum src/xbe/window.h; fi
     if [[ -n ${XBE_SAMPLE_PROFILE:-} && $XBE_SAMPLE_PROFILE != collect ]]; then
         sha256sum "$XBE_SAMPLE_PROFILE"
     fi
@@ -45,5 +50,5 @@ profile=OFF
 if [[ ${XBE_SAMPLE_PROFILE:-} == collect ]]; then profile=ON; fi
 aarch64-none-elf-cmake -S . -B build/sdk-switch -G Ninja -DCMAKE_BUILD_TYPE=Release -DSSX3NX_PROFILE="$profile" \
     -DXBOXRECOMP_DIR="$TK" -DXBE_DIR="$out" -DXBE_SDK="$sdk" \
-    ${SWITCH_OPTS:-} -DSSX3NX_XBE=ON -DSSX3NX_GUEST_REGS=OFF
+    ${SWITCH_OPTS:-} -DSSX3NX_WINDOW="$XBE_WINDOW" -DSSX3NX_XBE=ON -DSSX3NX_GUEST_REGS=OFF
 cmake --build build/sdk-switch -j "$JOBS"

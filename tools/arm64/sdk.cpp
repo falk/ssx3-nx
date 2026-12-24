@@ -1,4 +1,5 @@
 // Feed the same fixtures as check.c through the SDK register ABI.
+#include <initializer_list>
 #include "xbe/leaf.h"
 #ifdef TEST_MATERIAL
 X86_EXTERN_FUNC(xbe_sub_00231470);
@@ -71,7 +72,33 @@ extern "C" void sdk_draw_math(unsigned pc, uint32_t* regs, void* mm, void* xmm, 
     memcpy(xmm, c.xmm, sizeof c.xmm);
 }
 
+#if SSX_WINDOW
+// Only RAM and the contiguous heap are linear. Mirrors, unmapped space, the
+// tiled view and devices have to reach the page map.
+static bool window_ranges() {
+    for (uint32_t a : {0x0u, 0x24b0d8u, 0x03ffffffu, 0x80000000u, 0x83ffffffu})
+        if (!ssx_linear(a)) return false;
+    for (uint32_t a : {0x04000000u, 0x08000000u, 0x7fffffffu, 0x84000000u, 0xf0000000u, 0xfd000000u,
+                       0xfe800000u, 0xff000000u, 0xffffffffu})
+        if (ssx_linear(a)) return false;
+    uint8_t* base = ssx_ptr(0);
+    X86_MEM32(0x4900) = 0;
+    SsxRam<uint32_t>{base, 0x80004901} = 0x5566;
+    const auto old_page = g_xbox_pagemap[0x040];
+    g_xbox_pagemap[0x040] = uintptr_t(base) - 0x04000000u;
+    const bool mirror = uint32_t(SsxRam<uint32_t>{base, 0x04004901}) == 0x5566 &&
+                        ssx_vec(base, 0x04004901) == base + 0x4901;
+    g_xbox_pagemap[0x040] = old_page;
+    return mirror && uint32_t(SsxRam<uint32_t>{base, 0x4901}) == 0x5566 &&
+           ssx_vec(base, 0x80004901) == base + 0x80004901u;
+}
+#endif
+
 extern "C" int sdk_scalars() {
+#if SSX_WINDOW
+    if (!window_ranges())
+        return 24;
+#endif
     // Compare forward, reverse and aliased uploads with guest REP MOVSD.
     for (unsigned n = 0; n <= 64; ++n) {
         for (unsigned mode = 0; mode < 4; ++mode) {

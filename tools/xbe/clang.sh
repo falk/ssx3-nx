@@ -7,6 +7,7 @@ inc="$a64/aarch64-none-elf/include"
 cxx="$inc/c++/$("$a64/bin/aarch64-none-elf-gcc" -dumpversion)"
 bridge=$(realpath "$(dirname "$0")/../../src/xbe")
 export sdk out inc cxx bridge
+export XBE_WINDOW="${XBE_WINDOW:-0}"
 export XBE_SAMPLE_PROFILE="${XBE_SAMPLE_PROFILE:-}" XBE_THINLTO="${XBE_THINLTO:-0}"
 obj="$out/clang"
 if [[ $XBE_THINLTO == 1 ]]; then obj="$out/bitcode"; fi
@@ -25,7 +26,7 @@ printf '%s\0' "$out"/gen/x86_recomp.*.cpp "$out"/gen/x86_func_mapping.cpp |
     fi
     if [[ $XBE_THINLTO == 1 ]]; then flags+=(-flto=thin); fi
     clang++ --target=aarch64-none-elf -mcpu=cortex-a57 -std=gnu++20 \
-      -ffunction-sections -fdata-sections -D__SWITCH__ -DNDEBUG -Wno-parentheses-equality -O3 "${flags[@]}" -fPIE \
+      -ffunction-sections -fdata-sections -D__SWITCH__ -DSSX_WINDOW="$XBE_WINDOW" -DNDEBUG -Wno-parentheses-equality -O3 "${flags[@]}" -fPIE \
       -fno-strict-aliasing -fwrapv -ffp-contract=off -fno-math-errno -nostdinc++ \
       -isystem "$cxx" -isystem "$cxx/aarch64-none-elf" -isystem "$inc" \
       -I"$sdk/runtime" -iquote "$bridge" -I"$out/gen" -c "$f" -o "$obj/$(basename "$f" .cpp).o"

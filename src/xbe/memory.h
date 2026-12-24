@@ -2,7 +2,11 @@
 #include "cpu/x86_ops.h"
 
 // SSX3NX maps low RAM, the contiguous heap and the GPU apertures separately.
-// The Switch cannot reserve a 4 GiB linear window for guest addresses.
+// With SSX_WINDOW, RAM and the contiguous heap also sit at their guest offsets
+// from one host base (src/switch/guest_window.c). The page map covers the rest.
+#ifndef SSX_WINDOW
+#define SSX_WINDOW 0
+#endif
 extern "C" {
 extern uintptr_t g_xbox_pagemap[4096] __attribute__((visibility("hidden")));
 uint32_t xbox_mmio_read(uint32_t, int);
@@ -62,6 +66,36 @@ template<class T> struct SsxMemory {
     void operator=(const SsxMemory& rhs) const { *this = T(rhs); }
 };
 
+#if SSX_WINDOW
+// Clear bits 26-30 mean 00000000-03FFFFFF or 80000000-83FFFFFF, the two ranges
+// the window maps. An access that straddles the end lands in its tail pages.
+static inline bool ssx_linear(uint32_t a) {
+    return __builtin_expect(!(a & 0x7c000000u), 1);
+}
+
+template<class T> struct SsxRam {
+    uint8_t* ram;
+    uint32_t a;
+    operator T() const {
+        if (ssx_linear(a))
+            return reinterpret_cast<SsxWord<T>*>(ram + a)->value;
+        return load(a);
+    }
+    void operator=(T v) const {
+        if (ssx_linear(a))
+            reinterpret_cast<SsxWord<T>*>(ram + a)->value = v;
+        else
+            store(a, v);
+    }
+    void operator=(const SsxRam& rhs) const { *this = T(rhs); }
+    static __attribute__((cold, noinline)) T load(uint32_t a) { return SsxMemory<T>{a}; }
+    static __attribute__((cold, noinline)) void store(uint32_t a, T v) { SsxMemory<T>{a} = v; }
+};
+
+static inline uint8_t* ssx_vec(uint8_t* ram, uint32_t a) {
+    return ssx_linear(a) ? ram + a : ssx_ptr(a);
+}
+#else
 // guest_wasm verifies that the first 64 MiB are linear at startup. Mapped
 // and device addresses still use SsxMemory, including its barriers and MMIO
 // side effects.
@@ -81,6 +115,7 @@ template<class T> struct SsxRam {
     }
     void operator=(const SsxRam& rhs) const { *this = T(rhs); }
 };
+#endif
 
 #undef X86_MEM8
 #undef X86_MEM16

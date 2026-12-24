@@ -76,6 +76,11 @@ if ! grep -q 'defined(SSX3NX_SD_LOGGING)' "$TK/src/kernel/kernel_thunks.c"; then
     echo "Disabled the kernel log on SD in Switch release builds."
 fi
 
+if ! grep -q 'ssx_window_map' "$TK/src/kernel/guest_wasm.c"; then
+    git -C "$TK" apply "$HERE/patches/xboxrecomp-window.patch"
+    echo "Added the optional linear guest window hook."
+fi
+
 # Windows (MSYS2): the UCRT64 Python with pacman's capstone does the work
 # (build_switch.sh passes it to regen.sh as PY), no venv.
 case "$(uname -s)" in MINGW*|MSYS*) PY="${PY:-${MINGW_PREFIX:-/ucrt64}/bin/python.exe}" ;; esac

@@ -1,10 +1,11 @@
 """Generate SSX guest code from the XBE, preserving the port's callback addresses."""
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-from post_codegen import specialize
+from post_codegen import specialize, window
 
 root = Path(__file__).resolve().parents[2]
 legacy = root / 'src/recomp/gen'
@@ -112,4 +113,8 @@ for f in [gen/'x86_recomp_shared.h', *gen.glob('*.cpp')]:
     # Some aligned data/padding entries are marked as functions by the C
     # translator. Keep the SDK trap but drop its branch to a nonexistent label.
     fixed = re.sub(r'\tgoto loc_[0-9A-F]+;\n(?=\tx86_trap\(ctx, 0x[0-9A-F]+, "function was not decoded")', '', text)
-    f.write_text(specialize(fixed) if f.name.startswith("x86_recomp.") else fixed)
+    if f.name.startswith("x86_recomp."):
+        fixed = specialize(fixed)
+        if os.environ.get("XBE_WINDOW", "0") == "1" and f.suffix == ".cpp":
+            fixed = window(fixed)
+    f.write_text(fixed)

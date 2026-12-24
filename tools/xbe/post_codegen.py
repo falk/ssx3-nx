@@ -12,6 +12,12 @@ TYPES = {'8': 'uint8_t', '16': 'uint16_t', '32': 'uint32_t', '64': 'uint64_t',
          'F32': 'float', 'F64': 'double'}
 
 
+def window(text):
+    """Route every generated operand through src/xbe/window.h."""
+    end = max(m.end() for m in re.finditer(r'^#include [^\n]*\n', text, re.M))
+    return text[:end] + '#include "window.h"\n' + text[end:]
+
+
 def specialize(text):
     def operand(match):
         address = match[2]

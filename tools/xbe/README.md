@@ -43,6 +43,31 @@ The build key includes the pass and the memory helpers. To check changes,
 run `python3 -m unittest test_xbe_post_codegen` from the tools directory
 and `python3 tools/arm64/check.py` from the repository root.
 
+## Linear guest window
+
+`XBE_WINDOW=1` maps guest RAM and the contiguous heap at their guest offsets
+from one host base (`src/switch/guest_window.c`). It defaults to off.
+
+```sh
+XBE_WINDOW=1 bash build_switch.sh
+```
+
+`src/xbe/window.h` then sends every operand the SDK emits through one test,
+`address & 0x7c000000`. Zero means low RAM or 0x80000000-0x83FFFFFF, and the
+access is a plain load or store at `base + address`. Devices, mirrors, the
+tiled view and unmapped addresses still take the page map. The hand-written
+helpers and the platform keep the page map, whose entries point into the
+window.
+
+On a Switch Lite the generated code shrank from 61.0 to 38.7 MB. Two 90 s
+Metro-City runs of each build gave an update + render p90 of 11.5 and 12.0 ms
+with the window, 13.3 and 14.1 ms without. Both held 60 FPS.
+
+The window needs the process code memory calls the other XboxXBERecomp ports
+use on Switch. The loader's heap stays locked under it, so this build ends the
+process on exit instead of returning to the Homebrew Menu. Run
+`XBE_WINDOW=1 SDK=build/sdk python3 tools/arm64/check.py` to test it offline.
+
 ## ThinLTO and sample PGO
 
 These options apply to the Clang-generated guest on native Linux Switch

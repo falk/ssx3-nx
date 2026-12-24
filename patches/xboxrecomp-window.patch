@@ -1,0 +1,28 @@
+--- a/src/kernel/guest_wasm.c
++++ b/src/kernel/guest_wasm.c
+@@ -71,6 +71,10 @@
+         g_xbox_pagemap[mb] = (xbox_pagemap_t)(uintptr_t)host - (xbox_pagemap_t)va;
+ }
+ 
++#if defined(SSX3NX_WINDOW)
++extern uint8_t *ssx_window_map(uint32_t va, size_t bytes);
++#endif
++
+ /* Allocates every block and fills the page map. Returns the RAM block, the
+  * host address of guest 0. */
+ void *xbox_WasmMapGuest(size_t ram_size, unsigned mirrors,
+@@ -84,8 +88,14 @@
+     s_ram_size = ram_size;
+     s_contig_base = contig_base;
+     s_contig_size = contig_size;
++#if defined(SSX3NX_WINDOW)
++    /* The host's linear window (src/switch/guest_window.c in SSX3NX). */
++    s_ram     = ssx_window_map(0, ram_size);
++    s_contig  = ssx_window_map(contig_base, contig_size);
++#else
+     s_ram     = block(ram_size);
+     s_contig  = block(contig_size);
++#endif
+     s_nv2a    = block(16 * MB);
+     s_mcpx    = block(8 * MB);
+     s_flash   = block(MB);

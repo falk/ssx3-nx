@@ -9,6 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 LOCAL_TK = ROOT / "build/xboxrecomp"
 TK = Path(os.environ.get("TK", LOCAL_TK if LOCAL_TK.is_dir() else ROOT.parent / "xboxrecomp")).resolve()
+WINDOW = os.environ.get("XBE_WINDOW", "0")
 DK = Path(os.environ.get("DEVKITPRO", "/opt/devkitpro")).resolve()
 KERNEL = TK / "src/kernel"
 
@@ -103,6 +104,11 @@ def material_sources(gen):
     deps = set(re.findall(r"xbe_sub_([0-9A-F]{8})\(", "\n".join(bodies.values())))
     for addr in sorted(names):
         yield f"X86_EXTERN_FUNC(xbe_sub_{addr});"
+    macros = ["X86_" + m for m in ("MEM8", "MEM16", "MEM32", "MEM64", "MEMF32", "MEMF64", "PTR", "LD128", "ST128")]
+    if WINDOW == "1":
+        # As in a generated file, but the fixtures after it need the originals.
+        yield from (f'#pragma push_macro("{m}")' for m in macros)
+        yield '#include "xbe/window.h"'
     # Simulate the texture state flush. Require the generated draw to
     # resume native submission instead of falling through to the slow copy.
     marker = "if (ssx_submit_indices(ctx, base)) return;"
@@ -125,6 +131,8 @@ def material_sources(gen):
     for addr in ("001EB1D0", "00200FC0"):
         bodies[addr] = bodies[addr].replace("xbe_sub_00200FC0", "ref_bind")
     yield from bodies.values()
+    if WINDOW == "1":
+        yield from (f'#pragma pop_macro("{m}")' for m in macros)
 
 
 def main():
@@ -132,7 +140,7 @@ def main():
         folder = Path(tmp)
         (folder / "local.h").write_text("\n".join(local_sources()) + "\n")
         binary = folder / "check"
-        extra = []
+        extra = [f"-DSSX_WINDOW={WINDOW}"]
         if os.environ.get("SDK"):
             sdk = Path(os.environ["SDK"]).resolve()
             obj = folder / "sdk.o"

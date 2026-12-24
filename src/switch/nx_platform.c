@@ -545,7 +545,19 @@ static void on_exit_log(void)
  * log (an _exit() skips on_exit_log, and its last lines were lost). */
 void xbox_switch_fs_quiesce(unsigned max_ms);   /* xboxrecomp kernel_bridge.c */
 static volatile int s_log_stop;
+#ifdef SSX3NX_WINDOW
+void ssx_window_exit(void);
+#endif
+static void close_log(void);
 void userAppExit(void)
+{
+    close_log();
+#ifdef SSX3NX_WINDOW
+    ssx_window_exit();
+#endif
+}
+
+static void close_log(void)
 {
     int fd;
     xbox_switch_fs_quiesce(500);
